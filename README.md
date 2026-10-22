@@ -12,7 +12,7 @@ Nerves boots entirely from an external **microSD card (`mmc0` / `/dev/mmcblk0`)*
 
 | Directory | Description |
 | --- | --- |
-| [`nerves_system_pf1007l/`](./nerves_system_pf1007l) | Custom Nerves System (Buildroot + mainline **Linux 6.12.34** + **U-Boot 2025.10**) with PF1007L device tree, JD9365DA 800×1280 MIPI-DSI panel support, Silead GSL1680 touchscreen driver + built-in firmware, RTL8723DS Wi-Fi driver, Cairo/Pango/Fontconfig for Scenic, and USB CDC Ethernet gadget. |
+| [`nerves_system_pf1007l/`](./nerves_system_pf1007l) | Custom Nerves System (Buildroot + mainline **Linux 6.12.34** + **U-Boot 2025.10**) with PF1007L device tree, JD9365DA 800×1280 MIPI-DSI panel support, Silead GSL1680 touchscreen driver + built-in firmware, RTL8723DS Wi-Fi driver, Cairo/Pango/Fontconfig for Scenic, a web kiosk (Mesa `lima` + WPE WebKit + Cog on DRM, with eudev for libinput), and USB CDC Ethernet gadget. |
 | [`pf1007l_scenic/`](./pf1007l_scenic) | Nerves + Scenic firmware application rendering a 60 FPS interactive UI to `/dev/fb0` via `scenic_driver_local` with calibrated `silead_ts` capacitive touch input, VintageNet USB gadget networking (`172.31.101.185`), and SSH / OTA firmware updates (`mix upload`). |
 | [`justfile`](./justfile) | Task runner codifying firmware builds (`just firmware`), microSD card flashing (`just burn`), OTA updates (`just upload`), remote IEx/logs (`just ssh`, `just logs`, `just dmesg`), and kernel/system rebuilds (`just kernel-rebuild`, `just kernel-save-patch`). |
 
@@ -94,7 +94,7 @@ mix deps.get
 mix firmware
 ```
 
-> **Note:** On the very first build (when no prebuilt artifact exists in `nerves_system_pf1007l/.nerves/artifacts/`), `nerves_system_pf1007l` is configured with `nerves: [compile: true]` in `pf1007l_scenic/mix.exs` and will automatically run Buildroot to compile U-Boot, Linux 6.12.34, and the root filesystem (~30–45 minutes). Subsequent `mix firmware` builds take only a few seconds.
+> **Note:** On the very first build (when no prebuilt artifact exists in `nerves_system_pf1007l/.nerves/artifacts/`), `nerves_system_pf1007l` is configured with `nerves: [compile: true]` in `pf1007l_scenic/mix.exs` and will automatically run Buildroot to compile U-Boot, Linux 6.12.34, and the root filesystem, including WPE WebKit (about an hour; 64 minutes on a 24-core host). Subsequent `mix firmware` builds take only a few seconds.
 
 ### Step 2: Flash a MicroSD Card (First-Time Provisioning)
 

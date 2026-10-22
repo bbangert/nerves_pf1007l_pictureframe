@@ -131,7 +131,7 @@ system-checksum:
     fi
     elixir -e '
       dir = "{{system_dir}}"
-      paths = ["c_src", "Config.in", "fwup_include", "linux", "rootfs_overlay", "uboot", "fwup-ops.conf", "fwup.conf", "mix.exs", "nerves_defconfig", "post-build.sh", "post-createfs.sh", "README.md", "VERSION"]
+      paths = ["c_src", "Config.in", "fwup_include", "linux", "patches", "rootfs_overlay", "uboot", "fwup-ops.conf", "fwup.conf", "mix.exs", "nerves_defconfig", "post-build.sh", "post-createfs.sh", "README.md", "VERSION"]
       dir_files = fn p -> if File.dir?(p), do: Path.wildcard(Path.join(p, "**")), else: [p] end
       blob =
         paths

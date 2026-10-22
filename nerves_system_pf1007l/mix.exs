@@ -64,6 +64,7 @@ defmodule NervesSystemPf1007l.MixProject do
       "Config.in",
       "fwup_include",
       "linux",
+      "patches",
       "rootfs_overlay",
       "uboot",
       "fwup-ops.conf",
