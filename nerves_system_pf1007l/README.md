@@ -14,6 +14,7 @@ Custom Nerves system for the Allwinner A33 (`sun8i-a33`) PF1007L 10.1" 800x1280 
 ## Graphics
 
 - **GPU**: Mesa with the `lima` Gallium driver for the Mali-400 (EGL, GBM, OpenGL ES 2). The GPU and the display controller are separate DRM devices, so look for the card that has a connector in `/sys/class/drm` rather than assuming `card0`.
+- **Power**: AXP223 PMIC on RSB. It feeds the panel (`dc1sw`, `eldo3`), the touchscreen (`ldo_io1`) and Wi-Fi (`dldo1`, `dldo2`), which are off after a cold start until the kernel turns them on.
 - **Scanout memory**: the CMA pool is 64 MiB (`CONFIG_CMA_SIZE_MBYTES`), enough for a triple-buffered 800x1280 display next to the fbdev console.
 - **Scenic**: Cairo, Pango, Fontconfig and DejaVu fonts are included for Scenic applications.
 
