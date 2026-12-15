@@ -11,17 +11,12 @@ Custom Nerves system for the Allwinner A33 (`sun8i-a33`) PF1007L 10.1" 800x1280 
 - **USB OTG Gadget**: `g_cdc` composite gadget on `musb-hdrc` providing USB Ethernet (`usb0`) and USB serial (`ttyGS0`)
 - **Storage**: Boot from microSD (`mmc0` / `/dev/mmcblk0`), with internal 16 GB eMMC (`mmc2` / `/dev/mmcblk1`) preserved
 
-## Graphics and web kiosk
+## Graphics
 
-The system includes a web kiosk, so an application can draw its UI as a web page:
+- **GPU**: Mesa with the `lima` Gallium driver for the Mali-400 (EGL, GBM, OpenGL ES 2). The GPU and the display controller are separate DRM devices, so look for the card that has a connector in `/sys/class/drm` rather than assuming `card0`.
+- **Scanout memory**: the CMA pool is 64 MiB (`CONFIG_CMA_SIZE_MBYTES`), enough for a triple-buffered 800x1280 display next to the fbdev console.
+- **Scenic**: Cairo, Pango, Fontconfig and DejaVu fonts are included for Scenic applications.
 
-- **GPU**: Mesa 26.1.8 with the `lima` Gallium driver for the Mali-400 (EGL, GBM, OpenGL ES).
-- **Browser**: WPE WebKit 2.50.5 and Cog 0.18.5 using the DRM platform. Cog is installed at `/usr/bin/cog` and its default home page is `http://127.0.0.1:4000/`. WOFF2 web fonts and `shared-mime-info` are included.
-- **udev**: Cog's DRM platform reads touch input through libinput, and Buildroot only allows that with a udev provider, so eudev is selected. `udevd` is not started at runtime; `nerves_uevent` maintains `/run/udev` for libinput.
-- **Scenic**: Cairo, Pango, Fontconfig and DejaVu fonts are still included, so Scenic applications keep working.
+This branch leaves out the web kiosk (WPE WebKit, Cog and eudev) that upstream includes; it is for applications that draw with OpenGL ES or Cairo themselves. `patches/wpewebkit/` is unused here and kept to make merging from upstream easy.
 
-`patches/wpewebkit/` backports WebKit commit [`4bfeff8c67ad`](https://github.com/WebKit/WebKit/commit/4bfeff8c67ad) so WPE WebKit 2.50.5 configures with host CMake 4.4. The `patches/` directory is listed in `BR2_GLOBAL_PATCH_DIR` and is part of the system checksum.
-
-`BR2_ENABLE_DEBUG` is off. The target is stripped either way, and debug info makes the WebKit build and staging tree much larger.
-
-A clean build of the system takes over an hour, about half an hour of it for WPE WebKit. The base root filesystem image (`images/rootfs.squashfs`) is about 93 MB, up from about 27 MB without the web kiosk; the root filesystem partition is 150 MiB.
+`BR2_ENABLE_DEBUG` is off. The target is stripped either way.
