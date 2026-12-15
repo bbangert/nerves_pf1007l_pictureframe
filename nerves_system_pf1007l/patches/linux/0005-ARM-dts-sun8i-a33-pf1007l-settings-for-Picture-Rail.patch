@@ -2,14 +2,11 @@ From: Picture Rail
 Subject: [PATCH] ARM: dts: sun8i-a33-pf1007l: settings for Picture Rail
 
 Lift the VBUS limits, poll for the microSD card, have a serial console on
-PB0/PB1, and fit the touchscreen to the other touch panel these frames
-come with.
+PB0/PB1, and describe both touch panels these frames come with.
 ---
-diff --git a/arch/arm/boot/dts/allwinner/sun8i-a33-pf1007l.dts b/arch/arm/boot/dts/allwinner/sun8i-a33-pf1007l.dts
-index f9578ab..5f60bd9 100644
 --- a/arch/arm/boot/dts/allwinner/sun8i-a33-pf1007l.dts
 +++ b/arch/arm/boot/dts/allwinner/sun8i-a33-pf1007l.dts
-@@ -78,6 +78,11 @@ &backlight {
+@@ -78,6 +78,11 @@
  	default-brightness-level = <204>;
  };
  
@@ -21,7 +18,7 @@ index f9578ab..5f60bd9 100644
  /* Internal codec; the speaker amplifier hangs off the headphone output */
  &codec {
  	status = "okay";
-@@ -197,8 +202,13 @@ &lradc {
+@@ -197,8 +202,13 @@
  	/delete-node/ button-400;
  };
  
@@ -36,7 +33,7 @@ index f9578ab..5f60bd9 100644
  	disable-wp;
  };
  
-@@ -294,28 +304,36 @@ &tcon0 {
+@@ -294,28 +304,54 @@
  };
  
  /*
@@ -44,26 +41,46 @@ index f9578ab..5f60bd9 100644
 - * pen: the panel spans 992 by 703 raw units, from -11 and -31 (the touch's
 - * zero is inside the panel's edges). The maximum is size - 1 whatever the
 - * minimum, so the sizes are the spans less those offsets.
-+ * x is along the long side, and both axes run against the (turned) picture.
-+ * Frames come with different touch panels: this is for one whose firmware is
-+ * set up for 1024x600, not the 800x480 one the calibration in the original
-+ * device tree was made with. The wrong firmware reports touches all over.
++ * Frames come with different touch panels (the screen is the same), each with
++ * its own firmware and calibration: the driver finds out which one it is. x is
++ * along the long side, and the axes are swapped as the frame stands.
   */
  &touchscreen {
  	compatible = "silead,gsl1680";
- 	firmware-name = "gsl1680-pf1007l.fw";
+-	firmware-name = "gsl1680-pf1007l.fw";
 -	touchscreen-min-x = <(-11)>;
 -	touchscreen-size-x = <981>;
 -	touchscreen-min-y = <(-31)>;
 -	touchscreen-size-y = <672>;
-+	touchscreen-size-x = <960>;
-+	touchscreen-size-y = <640>;
-+	touchscreen-inverted-x;
-+	touchscreen-inverted-y;
- 	touchscreen-swapped-x-y;
+-	touchscreen-swapped-x-y;
  	avdd-supply = <&reg_ldo_io1>;
  	vddio-supply = <&reg_ldo_io1>;
  	status = "okay";
++
++	/* Set up for 1024x600. Both axes run against the picture */
++	panel-15x10 {
++		firmware-name = "gsl1680-pf1007l-15x10.fw";
++		touchscreen-size-x = <960>;
++		touchscreen-size-y = <640>;
++		touchscreen-inverted-x;
++		touchscreen-inverted-y;
++		touchscreen-swapped-x-y;
++	};
++
++	/*
++	 * Set up for 800x480. Calibrated with a pen by Christophe De Troyer: it
++	 * spans 992 by 703 raw units, from -11 and -31 (the touch's zero is
++	 * inside the panel's edges). The maximum is size - 1 whatever the
++	 * minimum, so the sizes are the spans less those offsets.
++	 */
++	panel-13x10 {
++		firmware-name = "gsl1680-pf1007l-13x10.fw";
++		touchscreen-min-x = <(-11)>;
++		touchscreen-size-x = <981>;
++		touchscreen-min-y = <(-31)>;
++		touchscreen-size-y = <672>;
++		touchscreen-swapped-x-y;
++	};
  };
  
 -/* Only reachable through the microSD slot (PF2/PF4), so left disabled */

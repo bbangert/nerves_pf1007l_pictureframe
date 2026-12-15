@@ -16,8 +16,9 @@ rm -rf "$TARGET_DIR/var/lib/bluetooth"
 mkdir -p "$TARGET_DIR/var/lib"
 ln -s /data/bluetooth "$TARGET_DIR/var/lib/bluetooth"
 
-# The Wi-Fi driver's options depend on the board: pf1007l-hw-init writes them.
+# The Wi-Fi and touch drivers' options depend on the board: pf1007l-hw-init writes them.
 mkdir -p "$TARGET_DIR/etc/modprobe.d"
 ln -sf /run/aic8800.conf "$TARGET_DIR/etc/modprobe.d/aic8800.conf"
+ln -sf /run/silead.conf "$TARGET_DIR/etc/modprobe.d/silead.conf"
 
 cp -rf "$NERVES_DEFCONFIG_DIR/fwup_include" "$BINARIES_DIR"

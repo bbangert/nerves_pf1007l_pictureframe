@@ -24,4 +24,13 @@ if [ ${#serial} -eq 8 ]; then
     echo "options aic8800_fdrv macaddr=02:a3$mac" > /run/aic8800.conf
 fi
 
+# Touch panel: the driver detects which one is fitted. A file with the name of
+# its device tree node (panel-15x10 or panel-13x10) picks it instead.
+if read -r panel < /root/touch-panel 2>/dev/null; then
+    case "$panel" in
+        panel-*[!a-z0-9-]*) ;;
+        panel-*) echo "options silead panel=$panel" > /run/silead.conf ;;
+    esac
+fi
+
 exit 0

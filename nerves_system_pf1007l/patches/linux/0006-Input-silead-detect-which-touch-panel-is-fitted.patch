@@ -1,0 +1,378 @@
+From: Picture Rail
+Subject: [PATCH] Input: silead - detect which touch panel is fitted
+
+PF1007L frames come with different touch panels on the same GSL1680, each
+needing its own firmware and calibration, and the chip has no ID to tell them
+apart by. The factory doesn't detect them either: it makes a system image for
+each.
+
+A running firmware calibrates every sense line it's set up for, and lines that
+aren't connected end up next to zero. With the 13x10 panel's firmware on the
+15x10 panel the driver finds at least 6 of those, with its own none, every
+time.
+
+So let the touchscreen's node have a child node for each panel, and use the
+first one whose firmware finds all its lines connected. The module parameter
+"panel" picks one by name instead.
+
+The 13x10 panel's firmware also doesn't always start within the 30 ms the
+driver gave it: wait longer, and reset the chip again if that doesn't help.
+---
+--- a/drivers/input/touchscreen/silead.c
++++ b/drivers/input/touchscreen/silead.c
+@@ -55,9 +55,30 @@
+ #define SILEAD_CMD_SLEEP_MAX	20000
+ #define SILEAD_POWER_SLEEP	20
+ #define SILEAD_STARTUP_SLEEP	30
++#define SILEAD_START_TRIES	20
+ 
+ #define SILEAD_MAX_FINGERS	10
+ 
++/*
++ * Where a running firmware keeps the level it calibrated each sense line to:
++ * a row of one byte per line for each of four groups, SILEAD_CAL_STRIDE bytes
++ * apart. Lines that aren't connected end up next to zero. Found by reading a
++ * GSL1680's memory with the right and with a wrong firmware.
++ */
++#define SILEAD_REG_PAGE		0xF0
++#define SILEAD_PAGE_SIZE	0x80
++#define SILEAD_CAL_ADDR		0x5B4
++#define SILEAD_CAL_GROUPS	4
++#define SILEAD_CAL_STRIDE	24
++#define SILEAD_CAL_LINES	10
++#define SILEAD_CAL_DEAD		8
++#define SILEAD_CAL_SLEEP	150
++#define SILEAD_CAL_TRIES	100
++
++static char *panel;
++module_param(panel, charp, 0444);
++MODULE_PARM_DESC(panel, "Name of the touch panel's device tree node, instead of detecting it");
++
+ enum silead_ts_power {
+ 	SILEAD_POWER_ON  = 1,
+ 	SILEAD_POWER_OFF = 0
+@@ -71,6 +92,7 @@
+ 	struct regulator_bulk_data regulators[2];
+ 	char fw_name[64];
+ 	struct touchscreen_properties prop;
++	struct fwnode_handle *panel;
+ 	u32 chip_id;
+ 	struct input_mt_pos pos[SILEAD_MAX_FINGERS];
+ 	int slots[SILEAD_MAX_FINGERS];
+@@ -118,6 +140,48 @@
+ 	}
+ }
+ 
++static void silead_ts_panel_axis(struct fwnode_handle *fwnode,
++				 struct input_absinfo *absinfo,
++				 const char *min, const char *size)
++{
++	u32 val;
++
++	/* a minimum can be negative */
++	if (!fwnode_property_read_u32(fwnode, min, &val))
++		absinfo->minimum = (s32)val;
++	if (!fwnode_property_read_u32(fwnode, size, &val))
++		absinfo->maximum = val - 1;
++}
++
++/* touchscreen_parse_properties(), from the panel's node */
++static void silead_ts_parse_panel(struct silead_ts_data *data)
++{
++	struct touchscreen_properties *prop = &data->prop;
++	struct fwnode_handle *fwnode = data->panel;
++	struct input_absinfo *x = &data->input->absinfo[ABS_MT_POSITION_X];
++	struct input_absinfo *y = &data->input->absinfo[ABS_MT_POSITION_Y];
++
++	silead_ts_panel_axis(fwnode, x, "touchscreen-min-x", "touchscreen-size-x");
++	silead_ts_panel_axis(fwnode, y, "touchscreen-min-y", "touchscreen-size-y");
++
++	prop->max_x = x->maximum;
++	prop->max_y = y->maximum;
++	prop->invert_x = fwnode_property_read_bool(fwnode, "touchscreen-inverted-x");
++	prop->invert_y = fwnode_property_read_bool(fwnode, "touchscreen-inverted-y");
++	prop->swap_x_y = fwnode_property_read_bool(fwnode, "touchscreen-swapped-x-y");
++
++	if (prop->invert_x) {
++		x->maximum -= x->minimum;
++		x->minimum = 0;
++	}
++	if (prop->invert_y) {
++		y->maximum -= y->minimum;
++		y->minimum = 0;
++	}
++	if (prop->swap_x_y)
++		swap(*x, *y);
++}
++
+ static int silead_ts_request_input_dev(struct silead_ts_data *data)
+ {
+ 	struct device *dev = &data->client->dev;
+@@ -132,7 +196,10 @@
+ 
+ 	input_set_abs_params(data->input, ABS_MT_POSITION_X, 0, 4095, 0, 0);
+ 	input_set_abs_params(data->input, ABS_MT_POSITION_Y, 0, 4095, 0, 0);
+-	touchscreen_parse_properties(data->input, true, &data->prop);
++	if (data->panel)
++		silead_ts_parse_panel(data);
++	else
++		touchscreen_parse_properties(data->input, true, &data->prop);
+ 	silead_apply_efi_fw_min_max(data);
+ 
+ 	input_mt_init_slots(data->input, SILEAD_MAX_FINGERS,
+@@ -497,10 +564,195 @@
+ 	return 0;
+ }
+ 
++/* Reset the chip and have it run the firmware data->fw_name */
++static int silead_ts_start_fw(struct i2c_client *client)
++{
++	int error, try;
++	u32 status;
++
++	error = silead_ts_init(client);
++	if (error)
++		return error;
++
++	error = silead_ts_reset(client);
++	if (error)
++		return error;
++
++	error = silead_ts_load_fw(client);
++	if (error)
++		return error;
++
++	error = silead_ts_startup(client);
++	if (error)
++		return error;
++
++	/* Some firmwares take longer to start, or only do after another reset */
++	for (try = 0; try < SILEAD_START_TRIES; try++) {
++		status = silead_ts_get_status(client);
++		if (status == SILEAD_STATUS_OK) {
++			dev_dbg(&client->dev, "Started after %d tries\n", try);
++			return 0;
++		}
++		if (try == SILEAD_START_TRIES / 2) {
++			error = silead_ts_reset(client);
++			if (!error)
++				error = silead_ts_startup(client);
++			if (error)
++				return error;
++		}
++		msleep(SILEAD_POWER_SLEEP);
++	}
++
++	dev_err(&client->dev, "Initialization error, status: 0x%X\n", status);
++	return -ENODEV;
++}
++
++/* The chip doesn't answer while it scans, so most reads take a few tries */
++static int silead_ts_read_mem(struct i2c_client *client, unsigned int addr,
++			      u8 *buf, int len)
++{
++	__le32 page = cpu_to_le32(addr / SILEAD_PAGE_SIZE);
++	int error, try;
++
++	for (try = 0; try < SILEAD_CAL_TRIES; try++) {
++		error = i2c_smbus_write_i2c_block_data(client, SILEAD_REG_PAGE,
++						       sizeof(page), (u8 *)&page);
++		if (!error)
++			error = i2c_smbus_read_i2c_block_data(client,
++							      addr % SILEAD_PAGE_SIZE,
++							      len, buf);
++		if (error == len)
++			return 0;
++		usleep_range(2000, 4000);
++	}
++
++	return error < 0 ? error : -EIO;
++}
++
++static int silead_ts_read_cal(struct i2c_client *client, u8 *cal)
++{
++	unsigned int group, line, addr;
++	int error;
++
++	for (group = 0; group < SILEAD_CAL_GROUPS; group++) {
++		/* in pairs: a row can go on to the next page */
++		for (line = 0; line < SILEAD_CAL_LINES; line += 2) {
++			addr = SILEAD_CAL_ADDR + group * SILEAD_CAL_STRIDE + line;
++			error = silead_ts_read_mem(client, addr, cal, 2);
++			if (error)
++				return error;
++			cal += 2;
++		}
++	}
++
++	return 0;
++}
++
++/*
++ * How many sense lines the running firmware finds unconnected: none when it's
++ * the one for this panel.
++ */
++static int silead_ts_dead_lines(struct i2c_client *client)
++{
++	u8 cal[SILEAD_CAL_GROUPS * SILEAD_CAL_LINES];
++	int error, i, dead = 0;
++
++	msleep(SILEAD_CAL_SLEEP);
++
++	error = silead_ts_read_cal(client, cal);
++	if (error)
++		return error;
++
++	dev_dbg(&client->dev, "Calibration: %*ph\n", (int)sizeof(cal), cal);
++
++	for (i = 0; i < sizeof(cal); i++)
++		if (cal[i] < SILEAD_CAL_DEAD)
++			dead++;
++
++	return dead;
++}
++
++static int silead_ts_use_panel(struct i2c_client *client,
++			       struct fwnode_handle *fwnode)
++{
++	struct silead_ts_data *data = i2c_get_clientdata(client);
++	const char *str;
++	int error;
++
++	error = fwnode_property_read_string(fwnode, "firmware-name", &str);
++	if (error)
++		return error;
++
++	snprintf(data->fw_name, sizeof(data->fw_name), "silead/%s", str);
++	fwnode_handle_put(data->panel);
++	data->panel = fwnode_handle_get(fwnode);
++
++	/* It doesn't take another firmware while it's running one */
++	silead_ts_set_power(client, SILEAD_POWER_OFF);
++	silead_ts_set_power(client, SILEAD_POWER_ON);
++
++	return silead_ts_start_fw(client);
++}
++
++/*
++ * The same device can come with different touch panels on the same chip, which
++ * has nothing to tell them apart by. Each has a child node, with its firmware
++ * and touchscreen properties: run them in turn until one finds all its sense
++ * lines connected, or else go back to the one with the fewest missing.
++ */
++static int silead_ts_detect_panel(struct i2c_client *client)
++{
++	struct silead_ts_data *data = i2c_get_clientdata(client);
++	struct device *dev = &client->dev;
++	struct fwnode_handle *child, *best = NULL;
++	int error, dead, fewest = INT_MAX;
++
++	if (panel && *panel) {
++		child = device_get_named_child_node(dev, panel);
++		if (child) {
++			dev_info(dev, "Touch panel %s, as asked\n", panel);
++			error = silead_ts_use_panel(client, child);
++			fwnode_handle_put(child);
++			return error;
++		}
++		dev_warn(dev, "No touch panel %s, detecting it\n", panel);
++	}
++
++	device_for_each_child_node(dev, child) {
++		error = silead_ts_use_panel(client, child);
++		dead = error ?: silead_ts_dead_lines(client);
++		if (dead < 0) {
++			dev_warn(dev, "Touch panel %pfwP: error %d\n", child, dead);
++			/* worse than any that runs, better than none */
++			dead = INT_MAX - 1;
++		} else {
++			dev_info(dev, "Touch panel %pfwP: %d sense lines not connected\n",
++				 child, dead);
++		}
++
++		if (dead < fewest) {
++			fewest = dead;
++			fwnode_handle_put(best);
++			best = fwnode_handle_get(child);
++		}
++		if (!dead) {
++			fwnode_handle_put(child);
++			break;
++		}
++	}
++
++	if (!best)
++		return -ENODEV;
++
++	dev_info(dev, "Using touch panel %pfwP\n", best);
++	error = data->panel == best ? 0 : silead_ts_use_panel(client, best);
++	fwnode_handle_put(best);
++	return error;
++}
++
+ static int silead_ts_setup(struct i2c_client *client)
+ {
+ 	int error;
+-	u32 status;
+ 
+ 	/*
+ 	 * Some buggy BIOS-es bring up the chip in a stuck state where it
+@@ -546,30 +798,10 @@
+ 		return error;
+ 	}
+ 
+-	error = silead_ts_init(client);
+-	if (error)
+-		return error;
+-
+-	error = silead_ts_reset(client);
+-	if (error)
+-		return error;
+-
+-	error = silead_ts_load_fw(client);
+-	if (error)
+-		return error;
+-
+-	error = silead_ts_startup(client);
+-	if (error)
+-		return error;
+-
+-	status = silead_ts_get_status(client);
+-	if (status != SILEAD_STATUS_OK) {
+-		dev_err(&client->dev,
+-			"Initialization error, status: 0x%X\n", status);
+-		return -ENODEV;
+-	}
++	if (device_get_child_node_count(&client->dev))
++		return silead_ts_detect_panel(client);
+ 
+-	return 0;
++	return silead_ts_start_fw(client);
+ }
+ 
+ static irqreturn_t silead_ts_threaded_irq_handler(int irq, void *id)
+@@ -636,6 +868,13 @@
+ }
+ #endif
+ 
++static void silead_put_panel(void *arg)
++{
++	struct silead_ts_data *data = arg;
++
++	fwnode_handle_put(data->panel);
++}
++
+ static void silead_disable_regulator(void *arg)
+ {
+ 	struct silead_ts_data *data = arg;
+@@ -701,6 +940,10 @@
+ 		return dev_err_probe(dev, PTR_ERR(data->gpio_power),
+ 				     "Shutdown GPIO request failed\n");
+ 
++	error = devm_add_action_or_reset(dev, silead_put_panel, data);
++	if (error)
++		return error;
++
+ 	error = silead_ts_setup(client);
+ 	if (error)
+ 		return error;
