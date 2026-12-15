@@ -1,0 +1,68 @@
+#!/bin/sh
+#
+# Install a firmware file on the internal storage (eMMC), with the settings of
+# the system that's running, so that the frame works without a microSD card:
+#
+#     pf1007l-emmc-install --erase-emmc picture_rail.fw
+#
+# It ERASES the eMMC, stock Android included: back it up first. Only runs from
+# the microSD card. The chip tries the card before the eMMC, so the card always
+# starts the frame again, whatever happens here.
+
+EMMC=/dev/mmcblk2
+BOOT=mmcblk2boot0
+MNT=/tmp/emmc-data
+
+fail() {
+    echo "pf1007l-emmc-install: $1" >&2
+    exit 1
+}
+
+[ "$1" = "--erase-emmc" ] && [ -f "$2" ] && [ $# -eq 2 ] ||
+    fail "usage: pf1007l-emmc-install --erase-emmc <firmware.fw>"
+FW=$2
+
+ls -l /dev/rootdisk0 | grep -q 'mmcblk0$' ||
+    fail "start the frame from the microSD card first"
+[ "$(cat /sys/block/mmcblk2/device/type 2>/dev/null)" = "MMC" ] && [ -e "/sys/block/$BOOT" ] ||
+    fail "no eMMC at $EMMC"
+grep -q "^$EMMC" /proc/mounts && fail "$EMMC is mounted"
+fwup -m -i "$FW" | grep -q '^meta-platform="*pf1007l"*$' || fail "$FW isn't firmware for the PF1007L"
+
+echo "Writing $FW to $EMMC"
+fwup -a -t complete -d "$EMMC" -i "$FW" -q || fail "fwup failed"
+
+# Attach the eMMC again, so that the kernel reads the new partition table
+DRIVER=/sys/bus/mmc/drivers/mmcblk
+for card in "$DRIVER"/mmc2:*; do
+    card=${card##*/}
+    echo "$card" > "$DRIVER/unbind" && echo "$card" > "$DRIVER/bind" ||
+        fail "couldn't attach the eMMC again"
+done
+tries=0
+until [ -b "${EMMC}p4" ] && [ ! -e /sys/block/mmcblk2/mmcblk2p5 ]; do
+    tries=$((tries + 1))
+    [ $tries -gt 20 ] && fail "no ${EMMC}p4: the partition table wasn't read again"
+    sleep 1
+done
+
+echo "Copying the settings"
+mkfs.f2fs -f "${EMMC}p4" > /dev/null || fail "couldn't format ${EMMC}p4"
+mkdir -p "$MNT"
+mount -t f2fs "${EMMC}p4" "$MNT" || fail "couldn't mount ${EMMC}p4"
+cp -a /root/. "$MNT/"
+copied=$?
+umount "$MNT" || fail "couldn't unmount ${EMMC}p4"
+[ $copied -eq 0 ] || fail "couldn't copy the settings"
+
+# The eMMC is set up to start from its boot area 0, which has a copy of stock
+# Android's boot loader. Without one there, the chip goes on to the one fwup
+# wrote to the main area.
+echo "Clearing the stock boot loader"
+echo 0 > "/sys/block/$BOOT/force_ro" || fail "couldn't make $BOOT writable"
+dd if=/dev/zero of="/dev/$BOOT" bs=1024 count=64 conv=fsync 2>/dev/null
+cleared=$?
+echo 1 > "/sys/block/$BOOT/force_ro"
+[ $cleared -eq 0 ] || fail "couldn't clear $BOOT"
+
+echo "Done. Power the frame off, take the microSD card out and power it on"
