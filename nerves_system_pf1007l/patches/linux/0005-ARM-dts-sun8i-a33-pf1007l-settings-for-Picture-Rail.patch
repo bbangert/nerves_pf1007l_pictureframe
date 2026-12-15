@@ -1,0 +1,85 @@
+From: Picture Rail
+Subject: [PATCH] ARM: dts: sun8i-a33-pf1007l: settings for Picture Rail
+
+Lift the VBUS limits, poll for the microSD card, have a serial console on
+PB0/PB1, and fit the touchscreen to the other touch panel these frames
+come with.
+---
+diff --git a/arch/arm/boot/dts/allwinner/sun8i-a33-pf1007l.dts b/arch/arm/boot/dts/allwinner/sun8i-a33-pf1007l.dts
+index f9578ab..5f60bd9 100644
+--- a/arch/arm/boot/dts/allwinner/sun8i-a33-pf1007l.dts
++++ b/arch/arm/boot/dts/allwinner/sun8i-a33-pf1007l.dts
+@@ -78,6 +78,11 @@ &backlight {
+ 	default-brightness-level = <204>;
+ };
+ 
++/* No battery: everything runs off VBUS, so don't limit it */
++&axp22x {
++	pf1007l,vbus-unlimited;
++};
++
+ /* Internal codec; the speaker amplifier hangs off the headphone output */
+ &codec {
+ 	status = "okay";
+@@ -197,8 +202,13 @@ &lradc {
+ 	/delete-node/ button-400;
+ };
+ 
+-/* microSD, the rootfs: it has no write-protect switch */
++/*
++ * microSD, the rootfs: it has no write-protect switch. Poll for the card
++ * rather than trust the card detect pin: without a card there's no system.
++ */
+ &mmc0 {
++	/delete-property/ cd-gpios;
++	broken-cd;
+ 	disable-wp;
+ };
+ 
+@@ -294,28 +304,36 @@ &tcon0 {
+ };
+ 
+ /*
+- * x is along the long side, swapped as the frame stands. Calibrated with a
+- * pen: the panel spans 992 by 703 raw units, from -11 and -31 (the touch's
+- * zero is inside the panel's edges). The maximum is size - 1 whatever the
+- * minimum, so the sizes are the spans less those offsets.
++ * x is along the long side, and both axes run against the (turned) picture.
++ * Frames come with different touch panels: this is for one whose firmware is
++ * set up for 1024x600, not the 800x480 one the calibration in the original
++ * device tree was made with. The wrong firmware reports touches all over.
+  */
+ &touchscreen {
+ 	compatible = "silead,gsl1680";
+ 	firmware-name = "gsl1680-pf1007l.fw";
+-	touchscreen-min-x = <(-11)>;
+-	touchscreen-size-x = <981>;
+-	touchscreen-min-y = <(-31)>;
+-	touchscreen-size-y = <672>;
++	touchscreen-size-x = <960>;
++	touchscreen-size-y = <640>;
++	touchscreen-inverted-x;
++	touchscreen-inverted-y;
+ 	touchscreen-swapped-x-y;
+ 	avdd-supply = <&reg_ldo_io1>;
+ 	vddio-supply = <&reg_ldo_io1>;
+ 	status = "okay";
+ };
+ 
+-/* Only reachable through the microSD slot (PF2/PF4), so left disabled */
++/*
++ * On PB0 and PB1, away from the microSD slot's pins. It keeps the IEx prompt
++ * off the screen and off the USB serial port, which blocks without a host.
++ */
+ &uart0 {
+ 	pinctrl-names = "default";
+-	pinctrl-0 = <&uart0_pf_pins>;
++	pinctrl-0 = <&uart0_pb_pins>;
++	status = "okay";
++};
++
++&uart0_pb_pins {
++	bias-pull-up;
+ };
+ 
+ /*

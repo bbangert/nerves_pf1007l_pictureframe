@@ -1,0 +1,2950 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Christophe De Troyer <christophe.detroyer@gmail.com>
+Date: Fri, 13 Nov 2026 16:30:00 +0100
+Subject: [PATCH] SDIO: quiet the AIC8800 driver's boot log
+
+Loading aic8800_bsp, aic8800_fdrv and aic8800_btlpm prints about 200
+lines at KERN_WARNING or higher on the console: progress messages, the
+firmware path and MD5, about 100 "patch_tbl:" lines, about 25
+"get_txpwr_max" lines and so on. None of them are errors. They show up
+for three reasons:
+
+ - most of them are printk() calls with no log level. Those are logged
+   at the default message level (CONFIG_MESSAGE_LOGLEVEL_DEFAULT=4,
+   KERN_WARNING);
+ - the driver's own debug macro, AICWFDBG(level, ...), gates messages
+   on a mask (aicwf_dbg_level in fdrv, a module parameter;
+   aicwf_dbg_level_bsp in bsp) that defaults to LOGERROR only, but it
+   prints with no log level either, and some LOGERROR messages are
+   informational (misc_ram_addr=..., patch_tbl: ...);
+ - sdio_dbg()/txrx_dbg()/usb_dbg() are also level-less printk()s.
+
+This patch changes log levels only:
+
+ - AICWFDBG() and RWNX_DBG() now give every message a kernel level:
+   LOGERROR messages print at KERN_ERR, all other mask levels at
+   KERN_DEBUG. The mask itself still works as before, so
+   aicwf_dbg_level=3 still turns the informational messages back on.
+ - The 15 AICWFDBG(LOGERROR, ...) calls that are not errors now use
+   LOGINFO: misc_ram_addr, patch_tbl, "Not need to set",
+   "void dpd_res, bypass it", "allready unregister",
+   "g_rwnx_plat is not ready" on unload, and the scan/connect/disconnect
+   calls that return -EBUSY because another operation is in progress.
+ - sdio_dbg(), txrx_dbg() and usb_dbg() now map to pr_debug(). The four
+   sdio_dbg() calls that report failures are changed to pr_err() (or
+   pr_warn() for "can't keep power while host is suspended"), with the
+   same text.
+ - Every level-less printk() that is compiled in this configuration
+   gets a level. Progress and state messages use pr_debug(). Failures
+   use pr_err(), and "Unsuppor vendor info config" uses pr_warn().
+   Output of debug commands the user runs explicitly (debugfs files,
+   the private ioctl's help and txpwr commands) uses pr_info(). A
+   firmware crash dump (fw_panic and fw assert) uses pr_err().
+ - "clear roc" was logged at KERN_CRIT and now uses pr_debug(). The
+   rfkill "-->func"/"<--func" trace now uses pr_debug() instead of
+   pr_info().
+ - The "CAUTION: USING PERMISSIVE CUSTOM REGULATORY RULES" banner now
+   uses wiphy_info() instead of wiphy_err() (see below).
+
+Messages that already had an explicit error level are unchanged. So are
+code paths that this configuration does not compile (#if 0, USB, PCIe,
+disabled CONFIG_ options). Without DEBUG or CONFIG_DYNAMIC_DEBUG,
+pr_debug() is compiled out. To get those messages back, build with
+-DDEBUG.
+
+Regulatory: the banner is printed because custregd defaults to true in
+this driver (COMMON_PARAM(custregd, true, true) in rwnx_mod_params.c),
+although its MODULE_PARM_DESC says "Default: 0". With custregd=1,
+rwnx_custregd() marks the wiphy REGULATORY_WIPHY_SELF_MANAGED after
+wiphy_register(). It then installs the driver's own built-in "00"
+regdomain (regdb.c, chosen by CONFIG_COUNTRY_CODE = "00"): channels
+1-14 and 5150-5970 MHz, 20 dBm, no NO_IR or DFS flags. It then prints
+the banner. cfg80211 ignores the country that userspace sets for a
+self-managed wiphy. The driver's reg notifier only resends the same
+channel table to the firmware. This patch does not change that
+behaviour. It only fixes the parameter description to say
+"Default: 1". Loading aic8800_fdrv with custregd=0 makes the wiphy
+follow cfg80211 and regulatory.db, and the notifier forwards the
+resulting channel flags and power limits to the firmware.
+
+Upstream: not sent; vendor driver, packaging-specific
+---
+ .../aic8800/aic8800_bsp/aic8800d80_compat.c   |  36 ++---
+ .../aic8800/aic8800_bsp/aic8800d80n_compat.c  |   2 +-
+ .../aic8800/aic8800_bsp/aic8800dc_compat.c    |  16 +-
+ .../aic8800/aic8800_bsp/aic_bsp_driver.c      | 138 +++++++++---------
+ .../aic8800/aic8800_bsp/aic_bsp_driver.h      |  14 +-
+ .../driver/aic8800/aic8800_bsp/aic_bsp_main.c |   8 +-
+ .../driver/aic8800/aic8800_bsp/aicsdio.c      |  22 +--
+ .../aic8800/aic8800_bsp/aicsdio_txrxif.h      |   4 +-
+ .../aic8800_btlpm/aic_bluetooth_main.c        |   4 +-
+ .../driver/aic8800/aic8800_btlpm/rfkill.c     |  12 +-
+ .../aic8800/aic8800_fdrv/aic_priv_cmd.c       |  22 +--
+ .../driver/aic8800/aic8800_fdrv/aic_vendor.c  |  22 +--
+ .../aic8800_fdrv/aicwf_compat_8800dc.c        |   6 +-
+ .../driver/aic8800/aic8800_fdrv/aicwf_debug.h |  20 ++-
+ .../aic8800/aic8800_fdrv/aicwf_rx_prealloc.c  |  12 +-
+ .../driver/aic8800/aic8800_fdrv/aicwf_sdio.c  |  10 +-
+ .../aic8800/aic8800_fdrv/aicwf_tcp_ack.c      |  14 +-
+ .../aic8800/aic8800_fdrv/aicwf_txrxif.c       |   8 +-
+ .../aic8800/aic8800_fdrv/aicwf_txrxif.h       |   6 +-
+ .../driver/aic8800/aic8800_fdrv/rwnx_cmds.c   |   4 +-
+ .../aic8800/aic8800_fdrv/rwnx_debugfs.c       | 112 +++++++-------
+ .../driver/aic8800/aic8800_fdrv/rwnx_main.c   | 104 ++++++-------
+ .../aic8800/aic8800_fdrv/rwnx_mod_params.c    |   6 +-
+ .../driver/aic8800/aic8800_fdrv/rwnx_msg_rx.c |  36 ++---
+ .../driver/aic8800/aic8800_fdrv/rwnx_msg_tx.c |  48 +++---
+ .../aic8800/aic8800_fdrv/rwnx_platform.c      |  28 ++--
+ .../driver/aic8800/aic8800_fdrv/rwnx_rx.c     |  32 ++--
+ .../driver/aic8800/aic8800_fdrv/rwnx_tx.c     |   2 +-
+ .../driver/aic8800/aic8800_fdrv/rwnx_txq.c    |   2 +-
+ 29 files changed, 388 insertions(+), 362 deletions(-)
+
+diff --git a/src/SDIO/driver_fw/driver/aic8800/aic8800_bsp/aic8800d80_compat.c b/src/SDIO/driver_fw/driver/aic8800/aic8800_bsp/aic8800d80_compat.c
+index 4afe5eb..942a9a3 100644
+--- a/src/SDIO/driver_fw/driver/aic8800/aic8800_bsp/aic8800d80_compat.c
++++ b/src/SDIO/driver_fw/driver/aic8800/aic8800_bsp/aic8800d80_compat.c
+@@ -169,7 +169,7 @@ int aicwifi_patch_config_8800d80(struct aic_sdio_dev *sdiodev)
+ 	int adap_patch_cnt = 0;
+ 
+ 	if (adap_test) {
+-        printk("%s for adaptivity test \r\n", __func__);
++        pr_debug("%s for adaptivity test \r\n", __func__);
+ 		adap_patch_cnt = sizeof(adaptivity_patch_tbl_8800d80)/sizeof(u32)/2;
+ 	}
+ 
+@@ -177,7 +177,7 @@ int aicwifi_patch_config_8800d80(struct aic_sdio_dev *sdiodev)
+ 
+ 	ret = rwnx_send_dbg_mem_read_req(sdiodev, rd_patch_addr, &rd_patch_addr_cfm);
+ 	if (ret) {
+-		printk("patch rd fail\n");
++		pr_err("patch rd fail\n");
+ 		return ret;
+ 	}
+ 
+@@ -185,7 +185,7 @@ int aicwifi_patch_config_8800d80(struct aic_sdio_dev *sdiodev)
+ 
+ 	ret = rwnx_send_dbg_mem_read_req(sdiodev, aic_patch_addr, &rd_patch_addr_cfm);
+ 	if (ret) {
+-		printk("patch str rd fail\n");
++		pr_err("patch str rd fail\n");
+ 		return ret;
+ 	}
+ 	aic_patch_str_base = rd_patch_addr_cfm.memdata;
+@@ -193,17 +193,17 @@ int aicwifi_patch_config_8800d80(struct aic_sdio_dev *sdiodev)
+ 	#if (NEW_PATCH_BUFFER_MAP)
+ 	rd_version_addr = RAM_FMAC_FW_ADDR + 0x01C;
+ 	if ((ret = rwnx_send_dbg_mem_read_req(sdiodev, rd_version_addr, &rd_patch_addr_cfm))) {
+-		printk("version val[0x%x] rd fail: %d\n", rd_version_addr, ret);
++		pr_err("version val[0x%x] rd fail: %d\n", rd_version_addr, ret);
+ 		return ret;
+ 	}
+ 	rd_version_val = rd_patch_addr_cfm.memdata;
+-	printk("rd_version_val=%08X\n", rd_version_val);
++	pr_debug("rd_version_val=%08X\n", rd_version_val);
+ 	sdiodev->fw_version_uint = rd_version_val;
+ 	if (rd_version_val > 0x06090100) {
+ 		patch_buff_addr = rd_patch_addr + 12;
+ 		ret = rwnx_send_dbg_mem_read_req(sdiodev, patch_buff_addr, &rd_patch_addr_cfm);
+ 		if (ret) {
+-			printk("patch buf rd fail\n");
++			pr_err("patch buf rd fail\n");
+ 			return ret;
+ 		}
+ 		patch_buff_base = rd_patch_addr_cfm.memdata;
+@@ -213,37 +213,37 @@ int aicwifi_patch_config_8800d80(struct aic_sdio_dev *sdiodev)
+ 
+ 	ret = rwnx_send_dbg_mem_write_req(sdiodev, AIC_PATCH_ADDR(magic_num), AIC_PATCH_MAGIG_NUM);
+ 	if (ret) {
+-		printk("0x%x write fail\n", AIC_PATCH_ADDR(magic_num));
++		pr_err("0x%x write fail\n", AIC_PATCH_ADDR(magic_num));
+ 		return ret;
+ 	}
+ 
+ 	ret = rwnx_send_dbg_mem_write_req(sdiodev, AIC_PATCH_ADDR(magic_num_2), AIC_PATCH_MAGIG_NUM_2);
+ 	if (ret) {
+-		printk("0x%x write fail\n", AIC_PATCH_ADDR(magic_num_2));
++		pr_err("0x%x write fail\n", AIC_PATCH_ADDR(magic_num_2));
+ 		return ret;
+ 	}
+ 
+ 	ret = rwnx_send_dbg_mem_write_req(sdiodev, AIC_PATCH_ADDR(pair_start), patch_addr);
+ 	if (ret) {
+-		printk("0x%x write fail\n", AIC_PATCH_ADDR(pair_start));
++		pr_err("0x%x write fail\n", AIC_PATCH_ADDR(pair_start));
+ 		return ret;
+ 	}
+ 
+ 	ret = rwnx_send_dbg_mem_write_req(sdiodev, AIC_PATCH_ADDR(pair_count), patch_cnt + adap_patch_cnt);
+ 	if (ret) {
+-		printk("0x%x write fail\n", AIC_PATCH_ADDR(pair_count));
++		pr_err("0x%x write fail\n", AIC_PATCH_ADDR(pair_count));
+ 		return ret;
+ 	}
+ 
+ 	for (cnt = 0; cnt < patch_cnt; cnt++) {
+ 		ret = rwnx_send_dbg_mem_write_req(sdiodev, start_addr+8*cnt, patch_tbl_8800d80[cnt][0]+config_base);
+ 		if (ret) {
+-			printk("%x write fail\n", start_addr+8*cnt);
++			pr_err("%x write fail\n", start_addr+8*cnt);
+ 			return ret;
+ 		}
+ 		ret = rwnx_send_dbg_mem_write_req(sdiodev, start_addr+8*cnt+4, patch_tbl_8800d80[cnt][1]);
+ 		if (ret) {
+-			printk("%x write fail\n", start_addr+8*cnt+4);
++			pr_err("%x write fail\n", start_addr+8*cnt+4);
+ 			return ret;
+ 		}
+ 	}
+@@ -254,12 +254,12 @@ int aicwifi_patch_config_8800d80(struct aic_sdio_dev *sdiodev)
+ 			int tbl_idx = cnt - patch_cnt;
+ 			ret = rwnx_send_dbg_mem_write_req(sdiodev, start_addr+8*cnt, adaptivity_patch_tbl_8800d80[tbl_idx][0]+config_base);
+ 			if(ret) {
+-				printk("%x write fail\n", start_addr+8*cnt);
++				pr_err("%x write fail\n", start_addr+8*cnt);
+ 				return ret;
+ 			}
+ 			ret = rwnx_send_dbg_mem_write_req(sdiodev, start_addr+8*cnt+4, adaptivity_patch_tbl_8800d80[tbl_idx][1]);
+ 			if(ret) {
+-				printk("%x write fail\n", start_addr+8*cnt+4);
++				pr_err("%x write fail\n", start_addr+8*cnt+4);
+ 				return ret;
+ 			}
+ 		}
+@@ -267,22 +267,22 @@ int aicwifi_patch_config_8800d80(struct aic_sdio_dev *sdiodev)
+ 
+ 	ret = rwnx_send_dbg_mem_write_req(sdiodev, AIC_PATCH_ADDR(block_size[0]), 0);
+ 	if (ret) {
+-		printk("block_size[0x%x] write fail: %d\n", AIC_PATCH_ADDR(block_size[0]), ret);
++		pr_err("block_size[0x%x] write fail: %d\n", AIC_PATCH_ADDR(block_size[0]), ret);
+ 		return ret;
+ 	}
+ 	ret = rwnx_send_dbg_mem_write_req(sdiodev, AIC_PATCH_ADDR(block_size[1]), 0);
+ 	if (ret) {
+-		printk("block_size[0x%x] write fail: %d\n", AIC_PATCH_ADDR(block_size[1]), ret);
++		pr_err("block_size[0x%x] write fail: %d\n", AIC_PATCH_ADDR(block_size[1]), ret);
+ 		return ret;
+ 	}
+ 	ret = rwnx_send_dbg_mem_write_req(sdiodev, AIC_PATCH_ADDR(block_size[2]), 0);
+ 	if (ret) {
+-		printk("block_size[0x%x] write fail: %d\n", AIC_PATCH_ADDR(block_size[2]), ret);
++		pr_err("block_size[0x%x] write fail: %d\n", AIC_PATCH_ADDR(block_size[2]), ret);
+ 		return ret;
+ 	}
+ 	ret = rwnx_send_dbg_mem_write_req(sdiodev, AIC_PATCH_ADDR(block_size[3]), 0);
+ 	if (ret) {
+-		printk("block_size[0x%x] write fail: %d\n", AIC_PATCH_ADDR(block_size[3]), ret);
++		pr_err("block_size[0x%x] write fail: %d\n", AIC_PATCH_ADDR(block_size[3]), ret);
+ 		return ret;
+ 	}
+ 
+diff --git a/src/SDIO/driver_fw/driver/aic8800/aic8800_bsp/aic8800d80n_compat.c b/src/SDIO/driver_fw/driver/aic8800/aic8800_bsp/aic8800d80n_compat.c
+index 0d2d753..ff21982 100644
+--- a/src/SDIO/driver_fw/driver/aic8800/aic8800_bsp/aic8800d80n_compat.c
++++ b/src/SDIO/driver_fw/driver/aic8800/aic8800_bsp/aic8800d80n_compat.c
+@@ -200,7 +200,7 @@ int aicwf_plat_patch_table_load_8800d80n(struct aic_sdio_dev *rwnx_hw)
+             if ((dst[i] == 0x0) || (dst[i] == 0xFFFFFFFF)) {
+                 break; // end of tbl
+             }
+-            AICWFDBG(LOGERROR, "patch_tbl:  %x  %x\n", dst[i], dst[i+1]);
++            AICWFDBG(LOGINFO, "patch_tbl:  %x  %x\n", dst[i], dst[i+1]);
+             err = rwnx_send_dbg_mem_write_req(rwnx_hw, dst[i], dst[i+1]);
+         }
+         if (err) {
+diff --git a/src/SDIO/driver_fw/driver/aic8800/aic8800_bsp/aic8800dc_compat.c b/src/SDIO/driver_fw/driver/aic8800/aic8800_bsp/aic8800dc_compat.c
+index 60b9b6f..eaf0b87 100644
+--- a/src/SDIO/driver_fw/driver/aic8800/aic8800_bsp/aic8800dc_compat.c
++++ b/src/SDIO/driver_fw/driver/aic8800/aic8800_bsp/aic8800dc_compat.c
+@@ -1945,7 +1945,7 @@ int set_bbpll_config(struct aic_sdio_dev *rwnx_hw){
+ 		}
+ 
+ 		if((rd_mem_addr_cfm.memdata >> 29) == 3){
+-			AICWFDBG(LOGERROR, "%s Not need to set \r\n", __func__);
++			AICWFDBG(LOGINFO, "%s Not need to set \r\n", __func__);
+ 			return 0;
+ 		}else{
+ 			rd_mem_addr_cfm.memdata |= ((0x1 << 29) | (0x1 << 30));
+@@ -2132,7 +2132,7 @@ void aicwf_patch_config_8800dc(struct aic_sdio_dev *rwnx_hw)
+ 			patch_tbl_wifisetting_num = sizeof(patch_tbl_wifisetting_8800dc_u02)/sizeof(u32)/2;
+ 			patch_tbl_wifisetting_8800dc_base = patch_tbl_wifisetting_8800dc_u02;
+         } else {
+-            printk("unsupported id: %d", chip_sub_id);
++            pr_err("unsupported id: %d", chip_sub_id);
+             return;
+         }
+ 
+@@ -2259,15 +2259,15 @@ void aicwf_patch_config_8800dc(struct aic_sdio_dev *rwnx_hw)
+ 		} else if (chip_sub_id == 1) {
+ 			ret = aicwf_patch_table_load(rwnx_hw, RWNX_MAC_PATCH_TABLE_8800DC_U02);
+ 			if(ret){
+-				printk("patch_tbl upload fail: err:%d\r\n", ret);
++				pr_err("patch_tbl upload fail: err:%d\r\n", ret);
+ 			}
+ 		} else if (chip_sub_id == 2) {
+ 			ret = aicwf_patch_table_load(rwnx_hw, RWNX_MAC_PATCH_TABLE_8800DC_H_U02);
+ 			if(ret){
+-				printk("patch_tbl upload fail: err:%d\r\n", ret);
++				pr_err("patch_tbl upload fail: err:%d\r\n", ret);
+ 			}
+ 		} else {
+-			printk("unsupported id: %d\n", chip_sub_id);
++			pr_err("unsupported id: %d\n", chip_sub_id);
+ 		}
+ 
+         #endif
+@@ -2302,7 +2302,7 @@ int aicwf_misc_ram_init_8800dc(struct aic_sdio_dev *sdiodev)
+         return ret;
+     }
+     misc_ram_addr = cfm.memdata;
+-    AICWFDBG(LOGERROR, "misc_ram_addr=%x\n", misc_ram_addr);
++    AICWFDBG(LOGINFO, "misc_ram_addr=%x\n", misc_ram_addr);
+     for (i = 0; i < (misc_ram_size / 4); i++) {
+         ret = rwnx_send_dbg_mem_write_req(sdiodev, misc_ram_addr + i * 4, 0);
+         if (ret) {
+@@ -2320,7 +2320,7 @@ int aicwf_dpd_calib_8800dc(struct aic_sdio_dev *sdiodev, rf_misc_ram_lite_t *dpd
+     uint32_t fw_addr, boot_type;
+     int valid_flag;
+ 
+-	printk("%s\n", __func__);
++	pr_debug("%s\n", __func__);
+ 
+     ret = aicwf_misc_ram_valid_check_8800dc(sdiodev, &valid_flag);
+     if (ret) {
+@@ -2403,7 +2403,7 @@ int aicwf_dpd_result_apply_8800dc(struct aic_sdio_dev *sdiodev, rf_misc_ram_lite
+     uint32_t ram_base_addr, ram_byte_cnt;
+     AICWFDBG(LOGINFO, "bit_mask[1]=%x\n", dpd_res->bit_mask[1]);
+     if (dpd_res->bit_mask[1] == 0) {
+-        AICWFDBG(LOGERROR, "void dpd_res, bypass it.\n");
++        AICWFDBG(LOGINFO, "void dpd_res, bypass it.\n");
+         return 0;
+     }
+     if (testmode == FW_RFTEST_MODE) {
+diff --git a/src/SDIO/driver_fw/driver/aic8800/aic8800_bsp/aic_bsp_driver.c b/src/SDIO/driver_fw/driver/aic8800/aic8800_bsp/aic_bsp_driver.c
+index 194c0c2..9f90067 100644
+--- a/src/SDIO/driver_fw/driver/aic8800/aic8800_bsp/aic_bsp_driver.c
++++ b/src/SDIO/driver_fw/driver/aic8800/aic8800_bsp/aic_bsp_driver.c
+@@ -113,7 +113,7 @@ static int cmd_mgr_queue(struct rwnx_cmd_mgr *cmd_mgr, struct rwnx_cmd *cmd)
+ 		kfree(cmd->a2e_msg);
+ 	} else {
+ 		//WAKE_CMD_WORK(cmd_mgr);
+-		printk("ERR: never defer push!!!!");
++		pr_err("ERR: never defer push!!!!");
+ 		return 0;
+ 	}
+ 
+@@ -335,7 +335,7 @@ static int rwnx_send_msg(struct aic_sdio_dev *sdiodev, const void *msg_params,
+ 	msg = container_of((void *)msg_params, struct lmac_msg, param);
+ 	if (sdiodev->bus_if->state == BUS_DOWN_ST) {
+ 		rwnx_msg_free(msg, msg_params);
+-		printk("bus is down\n");
++		pr_err("bus is down\n");
+ 		return 0;
+ 	}
+ 
+@@ -451,7 +451,7 @@ int rwnx_send_dbg_start_app_req(struct aic_sdio_dev *sdiodev, u32 boot_addr, u32
+ 	start_app_req = rwnx_msg_zalloc(DBG_START_APP_REQ, TASK_DBG, DRV_TASK_ID,
+ 									sizeof(struct dbg_start_app_req));
+ 	if (!start_app_req) {
+-		printk("start app nomen\n");
++		pr_err("start app nomen\n");
+ 		return -ENOMEM;
+ 	}
+ 
+@@ -566,13 +566,13 @@ int rwnx_load_firmware(u32 **fw_buf, const char *name, struct device *device)
+ 	get_fw_path(fw_dir);
+ 	len = snprintf(path, AICBSP_FW_PATH_MAX, "%s/%s", fw_dir, name);
+ 	if (len >= AICBSP_FW_PATH_MAX) {
+-		printk("%s: %s file's path too long\n", __func__, name);
++		pr_err("%s: %s file's path too long\n", __func__, name);
+ 		*fw_buf = NULL;
+ 		__putname(path);
+ 		return -1;
+ 	}
+ 
+-	printk("%s :firmware path = %s  \n", __func__, path);
++	pr_debug("%s :firmware path = %s  \n", __func__, path);
+ 
+ 	/* open the firmware file */
+ 	fp = filp_open(path, O_RDONLY, 0);
+@@ -586,7 +586,7 @@ int rwnx_load_firmware(u32 **fw_buf, const char *name, struct device *device)
+ 
+ 	size = i_size_read(file_inode(fp));
+ 	if (size <= 0) {
+-		printk("%s: %s file size invalid %d\n", __func__, name, size);
++		pr_err("%s: %s file size invalid %d\n", __func__, name, size);
+ 		*fw_buf = NULL;
+ 		__putname(path);
+ 		filp_close(fp, NULL);
+@@ -614,7 +614,7 @@ int rwnx_load_firmware(u32 **fw_buf, const char *name, struct device *device)
+ #endif
+ 
+ 	if (size != rdlen) {
+-		printk("%s: %s file rdlen invalid %ld\n", __func__, name, (long int)rdlen);
++		pr_err("%s: %s file rdlen invalid %ld\n", __func__, name, (long int)rdlen);
+ 		*fw_buf = NULL;
+ 		__putname(path);
+ 		filp_close(fp, NULL);
+@@ -660,7 +660,7 @@ int rwnx_load_firmware(u32 **fw_buf, const char *name, struct device *device)
+ 	MD5Update(&md5, (unsigned char *)buffer, size);
+ 	MD5Final(&md5, decrypt);
+ 
+-	printk(MD5PINRT, MD5(decrypt));
++	pr_debug(MD5PINRT, MD5(decrypt));
+ 
+ 	return size;
+ #endif
+@@ -910,11 +910,11 @@ int aicwf_patch_table_load(struct aic_sdio_dev *rwnx_hw, char *filename)
+ 	u32 fmacfw_patch_tbl_8800dc_u02_describe_base;//read from patch_tbl
+ 
+     /* Copy the file on the Embedded side */
+-    printk("### Upload %s \n", filename);
++    pr_debug("### Upload %s \n", filename);
+ 
+     size = rwnx_load_firmware(&dst, filename,dev);
+     if (!dst) {
+-       printk("No such file or directory\n");
++       pr_err("No such file or directory\n");
+        return -1;
+     }
+     if (size <= 0) {
+@@ -923,7 +923,7 @@ int aicwf_patch_table_load(struct aic_sdio_dev *rwnx_hw, char *filename)
+             err = -1;
+     }
+ 
+-	printk("tbl size = %d \n",size);
++	pr_debug("tbl size = %d \n",size);
+ 
+ 	fmacfw_patch_tbl_8800dc_u02_describe_base = dst[0];
+ 	AICWFDBG(LOGINFO, "FMACFW_PATCH_TBL_8800DC_U02_DESCRIBE_BASE = %x \n",fmacfw_patch_tbl_8800dc_u02_describe_base);
+@@ -931,23 +931,23 @@ int aicwf_patch_table_load(struct aic_sdio_dev *rwnx_hw, char *filename)
+ 	if (!err && (i < size)) {
+ 		err=rwnx_send_dbg_mem_block_write_req(rwnx_hw, fmacfw_patch_tbl_8800dc_u02_describe_base, fmacfw_patch_tbl_8800dc_u02_describe_size + 4, dst);
+ 		if(err){
+-			printk("write describe information fail \n");
++			pr_err("write describe information fail \n");
+ 		}
+ 
+ 		describle=kzalloc(fmacfw_patch_tbl_8800dc_u02_describe_size,GFP_KERNEL);
+ 		memcpy(describle,&dst[1],fmacfw_patch_tbl_8800dc_u02_describe_size);
+-		printk("%s",describle);
++		pr_debug("%s",describle);
+ 		kfree(describle);
+ 		describle=NULL;
+ 	}
+ 
+     if (!err && (i < size)) {
+         for (i =(128/4); i < (size/4); i +=2) {
+-            printk("patch_tbl:  %x  %x\n", dst[i], dst[i+1]);
++            pr_debug("patch_tbl:  %x  %x\n", dst[i], dst[i+1]);
+             err = rwnx_send_dbg_mem_write_req(rwnx_hw, dst[i], dst[i+1]);
+         }
+         if (err) {
+-            printk("bin upload fail: %x, err:%d\r\n", dst[i], err);
++            pr_err("bin upload fail: %x, err:%d\r\n", dst[i], err);
+         }
+     }
+ 
+@@ -969,16 +969,16 @@ int aicwf_plat_patch_load_8800dc(struct aic_sdio_dev *sdiodev)
+     int ret = 0;
+     #if !defined(CONFIG_FPGA_VERIFICATION)
+     if (chip_sub_id == 0) {
+-        printk("u01 is loaing ###############\n");
++        pr_debug("u01 is loaing ###############\n");
+         ret = rwnx_plat_bin_fw_upload_android(sdiodev, ROM_FMAC_PATCH_ADDR, RWNX_MAC_PATCH_NAME2_8800DC);
+     } else if (chip_sub_id == 1) {
+-        printk("u02 is loaing ###############\n");
++        pr_debug("u02 is loaing ###############\n");
+         ret = rwnx_plat_bin_fw_upload_android(sdiodev, ROM_FMAC_PATCH_ADDR, RWNX_MAC_PATCH_NAME2_8800DC_U02);
+     } else if (chip_sub_id == 2) {
+-        printk("h_u02 is loaing ###############\n");
++        pr_debug("h_u02 is loaing ###############\n");
+         ret = rwnx_plat_bin_fw_upload_android(sdiodev, ROM_FMAC_PATCH_ADDR, RWNX_MAC_PATCH_NAME2_8800DC_H_U02);
+     } else {
+-        printk("unsupported id: %d\n", chip_sub_id);
++        pr_err("unsupported id: %d\n", chip_sub_id);
+     }
+     #endif
+     return ret;
+@@ -1044,7 +1044,7 @@ int aicwf_misc_ram_valid_check_8800dc(struct aic_sdio_dev *sdiodev, int *valid_o
+         return ret;
+     }
+     misc_ram_addr = cfm.memdata;
+-    AICWFDBG(LOGERROR, "misc_ram_addr=%x\n", misc_ram_addr);
++    AICWFDBG(LOGINFO, "misc_ram_addr=%x\n", misc_ram_addr);
+     // bit_mask
+     ram_base_addr = misc_ram_addr + offsetof(rf_misc_ram_t, bit_mask);
+     ram_word_cnt = (MEMBER_SIZE(rf_misc_ram_t, bit_mask) + MEMBER_SIZE(rf_misc_ram_t, reserved)) / 4;
+@@ -1283,12 +1283,12 @@ int rwnx_plat_bin_fw_upload_android(struct aic_sdio_dev *sdiodev, u32 fw_addr,
+ 	u32 *dst = NULL;
+ 	int err = 0;
+ 
+-	printk("%s\n",__func__);
++	pr_debug("%s\n",__func__);
+ 
+ 	/* load aic firmware */
+ 	size = rwnx_load_firmware(&dst, filename, dev);
+ 	if (size <= 0) {
+-		printk("wrong size of firmware file\n");
++		pr_err("wrong size of firmware file\n");
+ #ifndef CONFIG_FIRMWARE_ARRAY
+ 		vfree(dst);
+ #endif
+@@ -1301,7 +1301,7 @@ int rwnx_plat_bin_fw_upload_android(struct aic_sdio_dev *sdiodev, u32 fw_addr,
+ 		for (i = 0; i < (size - 1024); i += 1024) {//each time write 1KB
+ 			err = rwnx_send_dbg_mem_block_write_req(sdiodev, fw_addr + i, 1024, dst + i / 4);
+ 			if (err) {
+-				printk("bin upload fail: %x, err:%d\r\n", fw_addr + i, err);
++				pr_err("bin upload fail: %x, err:%d\r\n", fw_addr + i, err);
+ 				break;
+ 			}
+ 		}
+@@ -1310,7 +1310,7 @@ int rwnx_plat_bin_fw_upload_android(struct aic_sdio_dev *sdiodev, u32 fw_addr,
+ 	if (!err && (i < size)) {// <1KB data
+ 		err = rwnx_send_dbg_mem_block_write_req(sdiodev, fw_addr + i, size - i, dst + i / 4);
+ 		if (err) {
+-			printk("bin upload fail: %x, err:%d\r\n", fw_addr + i, err);
++			pr_err("bin upload fail: %x, err:%d\r\n", fw_addr + i, err);
+ 		}
+ 	}
+ 
+@@ -1347,13 +1347,13 @@ struct aicbt_patch_table *aicbt_patch_table_alloc(const char *filename)
+ 	/* load aic firmware */
+ 	size = rwnx_load_firmware((u32 **)&rawdata, filename, NULL);
+ 	if (size <= 0) {
+-		printk("wrong size of firmware file\n");
++		pr_err("wrong size of firmware file\n");
+ 		goto err;
+ 	}
+ 
+ 	p = rawdata;
+ 	if (memcmp(p, AICBT_PT_TAG, sizeof(AICBT_PT_TAG) < 16 ? sizeof(AICBT_PT_TAG) : 16)) {
+-		printk("TAG err\n");
++		pr_err("TAG err\n");
+ 		goto err;
+ 	}
+ 	p += 16;
+@@ -1544,20 +1544,20 @@ int aicbt_patch_trap_data_load(struct aic_sdio_dev *sdiodev, struct aicbt_patch_
+         }
+         aicbt_patch_info_unpack(&patch_info, head);
+         if(patch_info.info_len == 0) {
+-            printk("%s, aicbt_patch_info_unpack fail\n", __func__);
++            pr_err("%s, aicbt_patch_info_unpack fail\n", __func__);
+             return -1;
+         }
+ 	} else if(sdiodev->chipid == PRODUCT_ID_AIC8800D80X2){
+         aicbt_patch_info_unpack(&patch_info, head);
+         if(patch_info.info_len == 0) {
+-            printk("%s, aicbt_patch_info_unpack fail\n", __func__);
++            pr_err("%s, aicbt_patch_info_unpack fail\n", __func__);
+             return -1;
+         }
+ 	} else if(sdiodev->chipid == PRODUCT_ID_AIC8800D80N ||
+ 		sdiodev->chipid == PRODUCT_ID_AIC8800D80WN){
+ 		aicbt_patch_info_unpack(&patch_info, head);
+ 		if(patch_info.info_len == 0) {
+-			printk("%s, aicbt_patch_info_unpack fail\n", __func__);
++			pr_err("%s, aicbt_patch_info_unpack fail\n", __func__);
+ 			return -1;
+ 		}
+ 
+@@ -1657,15 +1657,15 @@ int aicbt_patch_table_load(struct aic_sdio_dev *sdiodev, struct aicbt_patch_tabl
+     		*(data + 15) = (aicbsp_info.cpmode == AICBSP_CPMODE_WORK?aicbt_info[sdiodev->chipid].lpm_enable:0);
+     		*(data + 17) = aicbt_info[sdiodev->chipid].txpwr_lvl;
+ 
+-            printk("%s bt btmode[%d]:%d \r\n", __func__, sdiodev->chipid, aicbt_info[sdiodev->chipid].btmode);
+-    		printk("%s bt uart_baud[%d]:%d \r\n", __func__, sdiodev->chipid, aicbt_info[sdiodev->chipid].uart_baud);
+-    		printk("%s bt uart_flowctrl[%d]:%d \r\n", __func__, sdiodev->chipid, aicbt_info[sdiodev->chipid].uart_flowctrl);
+-    		printk("%s bt lpm_enable[%d]:%d \r\n", __func__, sdiodev->chipid, aicbt_info[sdiodev->chipid].lpm_enable);
+-    		printk("%s bt tx_pwr[%d]:%d \r\n", __func__, sdiodev->chipid, aicbt_info[sdiodev->chipid].txpwr_lvl);
++            pr_debug("%s bt btmode[%d]:%d \r\n", __func__, sdiodev->chipid, aicbt_info[sdiodev->chipid].btmode);
++    		pr_debug("%s bt uart_baud[%d]:%d \r\n", __func__, sdiodev->chipid, aicbt_info[sdiodev->chipid].uart_baud);
++    		pr_debug("%s bt uart_flowctrl[%d]:%d \r\n", __func__, sdiodev->chipid, aicbt_info[sdiodev->chipid].uart_flowctrl);
++    		pr_debug("%s bt lpm_enable[%d]:%d \r\n", __func__, sdiodev->chipid, aicbt_info[sdiodev->chipid].lpm_enable);
++    		pr_debug("%s bt tx_pwr[%d]:%d \r\n", __func__, sdiodev->chipid, aicbt_info[sdiodev->chipid].txpwr_lvl);
+     	}
+ 
+     	if (AICBT_PT_VER == p->type) {
+-    		printk("aicbsp: bt patch version: %s\n", (char *)p->data);
++    		pr_debug("aicbsp: bt patch version: %s\n", (char *)p->data);
+     		continue;
+     	}
+ 
+@@ -1692,18 +1692,18 @@ int aicbt_init(struct aic_sdio_dev *sdiodev)
+     int ret = 0;
+     struct aicbt_patch_table *head = aicbt_patch_table_alloc(aicbsp_firmware_list[aicbsp_info.cpmode].bt_table);
+ 	if (head == NULL){
+-        printk("aicbt_patch_table_alloc fail\n");
++        pr_err("aicbt_patch_table_alloc fail\n");
+         return -1;
+     }
+ 
+     if (aicbt_patch_trap_data_load(sdiodev, head)) {
+-		printk("aicbt_patch_trap_data_load fail\n");
++		pr_err("aicbt_patch_trap_data_load fail\n");
+         ret = -1;
+ 		goto err;
+ 	}
+ 
+ 	if (aicbt_patch_table_load(sdiodev, head)) {
+-		 printk("aicbt_patch_table_load fail\n");
++		 pr_err("aicbt_patch_table_load fail\n");
+         ret = -1;
+ 		goto err;
+ 	}
+@@ -1800,7 +1800,7 @@ static int aicwifi_sys_config(struct aic_sdio_dev *sdiodev)
+ 		ret = rwnx_send_dbg_mem_mask_write_req(sdiodev,
+ 			syscfg_tbl_masked[cnt][0], syscfg_tbl_masked[cnt][1], syscfg_tbl_masked[cnt][2]);
+ 		if (ret) {
+-			printk("%x mask write fail: %d\n", syscfg_tbl_masked[cnt][0], ret);
++			pr_err("%x mask write fail: %d\n", syscfg_tbl_masked[cnt][0], ret);
+ 			return ret;
+ 		}
+ 	}
+@@ -1808,7 +1808,7 @@ static int aicwifi_sys_config(struct aic_sdio_dev *sdiodev)
+ 	ret = rwnx_send_dbg_mem_mask_write_req(sdiodev,
+ 				rf_tbl_masked[0][0], rf_tbl_masked[0][1], rf_tbl_masked[0][2]);
+ 	if (ret) {
+-		printk("rf config %x write fail: %d\n", rf_tbl_masked[0][0], ret);
++		pr_err("rf config %x write fail: %d\n", rf_tbl_masked[0][0], ret);
+ 		return ret;
+ 	}
+ 
+@@ -1837,7 +1837,7 @@ static int aicwifi_patch_config(struct aic_sdio_dev *sdiodev)
+ 
+ 	ret = rwnx_send_dbg_mem_read_req(sdiodev, rd_patch_addr, &rd_patch_addr_cfm);
+ 	if (ret) {
+-		printk("patch rd fail\n");
++		pr_err("patch rd fail\n");
+ 		return ret;
+ 	}
+ 
+@@ -1845,19 +1845,19 @@ static int aicwifi_patch_config(struct aic_sdio_dev *sdiodev)
+ 
+ 	ret = rwnx_send_dbg_mem_write_req(sdiodev, patch_addr_reg, patch_addr);
+ 	if (ret) {
+-		printk("0x%x write fail\n", patch_addr_reg);
++		pr_err("0x%x write fail\n", patch_addr_reg);
+ 		return ret;
+ 	}
+ 
+ 	if(adap_test){
+-		printk("%s for adaptivity test \r\n", __func__);
++		pr_debug("%s for adaptivity test \r\n", __func__);
+ 		adap_patch_num = sizeof(adaptivity_patch_tbl)/4;
+ 		ret = rwnx_send_dbg_mem_write_req(sdiodev, patch_num_reg, patch_num + adap_patch_num);
+ 	}else{
+ 		ret = rwnx_send_dbg_mem_write_req(sdiodev, patch_num_reg, patch_num);
+ 	}
+ 	if (ret) {
+-		printk("0x%x write fail\n", patch_num_reg);
++		pr_err("0x%x write fail\n", patch_num_reg);
+ 		return ret;
+ 	}
+ 
+@@ -1881,11 +1881,11 @@ static int aicwifi_patch_config(struct aic_sdio_dev *sdiodev)
+ 		for(cnt = 0; cnt < adap_patch_num/2; cnt+=1)
+ 		{
+ 			if((ret = rwnx_send_dbg_mem_write_req(sdiodev, start_addr+8*(cnt+tmp_cnt), adaptivity_patch_tbl[cnt][0]+config_base))) {
+-				printk("%x write fail\n", start_addr+8*cnt);
++				pr_err("%x write fail\n", start_addr+8*cnt);
+ 			}
+ 
+ 			if((ret = rwnx_send_dbg_mem_write_req(sdiodev, start_addr+8*(cnt+tmp_cnt)+4, adaptivity_patch_tbl[cnt][1]))) {
+-				printk("%x write fail\n", start_addr+8*cnt+4);
++				pr_err("%x write fail\n", start_addr+8*cnt+4);
+ 			}
+ 		}
+ 	}
+@@ -1907,52 +1907,52 @@ int aicwifi_init(struct aic_sdio_dev *sdiodev)
+ 		}
+ 		#endif
+ 		if (rwnx_plat_bin_fw_upload_android(sdiodev, RAM_FMAC_FW_ADDR, aicbsp_firmware_list[aicbsp_info.cpmode].wl_fw)) {
+-			printk("download wifi fw fail\n");
++			pr_err("download wifi fw fail\n");
+ 			return -1;
+ 		}
+ 		if (testmode == FW_NORMAL_MODE) {
+ 			if (rwnx_plat_bin_fw_upload_android(sdiodev, RAM_FMAC_FW_PATCH_ADDR, RAM_FMAC_FW_PATCH_NAME)) {
+-				printk("download wifi fw patch fail\n");
++				pr_err("download wifi fw patch fail\n");
+ 				return -1;
+ 			}
+ 		}
+ 
+ 		if (aicwifi_patch_config(sdiodev)) {
+-			printk("aicwifi_patch_config fail\n");
++			pr_err("aicwifi_patch_config fail\n");
+ 			return -1;
+ 		}
+ 
+ 		if (aicwifi_sys_config(sdiodev)) {
+-			printk("aicwifi_sys_config fail\n");
++			pr_err("aicwifi_sys_config fail\n");
+ 			return -1;
+ 		}
+ 
+ 		if (aicwifi_start_from_bootrom(sdiodev)) {
+-			printk("wifi start fail\n");
++			pr_err("wifi start fail\n");
+ 			return -1;
+ 		}
+     }else if (sdiodev->chipid == PRODUCT_ID_AIC8800DC || sdiodev->chipid == PRODUCT_ID_AIC8800DW){
+-		printk("############ aicwifi_init begin \n");
++		pr_debug("############ aicwifi_init begin \n");
+ 
+ 		system_config_8800dc(sdiodev);
+-		printk("############ system_config_8800dc done\n");
++		pr_debug("############ system_config_8800dc done\n");
+ 
+ 		ret = rwnx_plat_patch_load(sdiodev);
+ 		if (ret) {
+-			printk("patch load return %d\n", ret);
++			pr_debug("patch load return %d\n", ret);
+ 			return ret;
+ 		}
+-		printk("############ rwnx_plat_patch_load done\n");
++		pr_debug("############ rwnx_plat_patch_load done\n");
+ 
+ 		//rwnx_plat_userconfig_load(sdiodev);
+ 
+ 		aicwf_patch_config_8800dc(sdiodev);
+-		printk("############ aicwf_patch_config_8800dc done\n");
++		pr_debug("############ aicwf_patch_config_8800dc done\n");
+ 
+ 		start_from_bootrom_8800DC(sdiodev);
+ 	}else if(sdiodev->chipid == PRODUCT_ID_AIC8800D80N ||
+ 		sdiodev->chipid == PRODUCT_ID_AIC8800D80WN){
+-		printk("############ aicwifi_init begin \n");
++		pr_debug("############ aicwifi_init begin \n");
+ 		system_config_8800d80n(sdiodev);
+ 		if (testmode == FW_NORMAL_MODE) {
+ 			ret = aicwf_plat_patch_load_8800d80n(sdiodev);
+@@ -1981,42 +1981,42 @@ int aicwifi_init(struct aic_sdio_dev *sdiodev)
+ 		}
+ 		ret = start_from_bootrom_8800DC(sdiodev);
+ 		if (ret) {
+-			printk("8800d80n wifi start fail\n");
++			pr_err("8800d80n wifi start fail\n");
+ 			return -1;
+ 		}
+ 		}else if(sdiodev->chipid == PRODUCT_ID_AIC8800D80){
+ 		if (rwnx_plat_bin_fw_upload_android(sdiodev, RAM_FMAC_FW_ADDR, aicbsp_firmware_list[aicbsp_info.cpmode].wl_fw)) {
+-			printk("8800d80 download wifi fw fail\n");
++			pr_err("8800d80 download wifi fw fail\n");
+ 			return -1;
+ 		}
+ 
+ 		if (aicwifi_patch_config_8800d80(sdiodev)) {
+-			printk("aicwifi_patch_config_8800d80 fail\n");
++			pr_err("aicwifi_patch_config_8800d80 fail\n");
+ 			return -1;
+ 		}
+ 
+ 		if (aicwifi_sys_config_8800d80(sdiodev)) {
+-			printk("aicwifi_patch_config_8800d80 fail\n");
++			pr_err("aicwifi_patch_config_8800d80 fail\n");
+ 			return -1;
+ 		}
+ 
+ 		if (aicwifi_start_from_bootrom(sdiodev)) {
+-			printk("8800d80 wifi start fail\n");
++			pr_err("8800d80 wifi start fail\n");
+ 			return -1;
+ 		}
+ 	}else if(sdiodev->chipid == PRODUCT_ID_AIC8800D80X2){
+ 		if (rwnx_plat_bin_fw_upload_android(sdiodev, fw_addr, aicbsp_firmware_list[aicbsp_info.cpmode].wl_fw)) {
+-			printk("8800d80x2 download wifi fw fail\n");
++			pr_err("8800d80x2 download wifi fw fail\n");
+ 			return -1;
+ 		}
+ 
+ 		if (aicwifi_patch_config_8800d80x2(sdiodev)) {
+-			printk("aicwifi_patch_config_8800d80x2 fail\n");
++			pr_err("aicwifi_patch_config_8800d80x2 fail\n");
+ 			return -1;
+ 		}
+ 
+ 		if (aicwifi_start_from_bootrom(sdiodev)) {
+-			printk("8800d80x2 wifi start fail\n");
++			pr_err("8800d80x2 wifi start fail\n");
+ 			return -1;
+ 		}
+ 	}
+@@ -2255,7 +2255,7 @@ static struct skb_buff_pool resv_skb[] = {
+ int aicbsp_resv_mem_init(void)
+ {
+     int i = 0;
+-	printk("%s \n",__func__);
++	pr_debug("%s \n",__func__);
+     for (i = 0; i < sizeof(resv_skb) / sizeof(resv_skb[0]); i++) {
+             resv_skb[i].skb = dev_alloc_skb(resv_skb[i].size);
+     }
+@@ -2265,7 +2265,7 @@ int aicbsp_resv_mem_init(void)
+ int aicbsp_resv_mem_deinit(void)
+ {
+     int i = 0;
+-	printk("%s \n",__func__);
++	pr_debug("%s \n",__func__);
+     for (i = 0; i < sizeof(resv_skb) / sizeof(resv_skb[0]); i++) {
+             if (resv_skb[i].used == 0 && resv_skb[i].skb)
+                     dev_kfree_skb(resv_skb[i].skb);
+@@ -2294,7 +2294,7 @@ struct sk_buff *aicbsp_resv_mem_alloc_skb(unsigned int length, uint32_t id)
+             }
+     }
+ 
+-    printk("aicbsp: %s, alloc %s succuss, id: %d, size: %d\n", __func__,
++    pr_debug("aicbsp: %s, alloc %s succuss, id: %d, size: %d\n", __func__,
+                     resv_skb[id].name, resv_skb[id].id, resv_skb[id].size);
+ 
+     resv_skb[id].used = 1;
+@@ -2308,7 +2308,7 @@ EXPORT_SYMBOL_GPL(aicbsp_resv_mem_alloc_skb);
+ void aicbsp_resv_mem_kfree_skb(struct sk_buff *skb, uint32_t id)
+ {
+ 	resv_skb[id].used = 0;
+-	printk("aicbsp: %s, free %s succuss, id: %d, size: %d\n", __func__,
++	pr_debug("aicbsp: %s, free %s succuss, id: %d, size: %d\n", __func__,
+                     resv_skb[id].name, resv_skb[id].id, resv_skb[id].size);
+ }
+ EXPORT_SYMBOL_GPL(aicbsp_resv_mem_kfree_skb);
+diff --git a/src/SDIO/driver_fw/driver/aic8800/aic8800_bsp/aic_bsp_driver.h b/src/SDIO/driver_fw/driver/aic8800/aic8800_bsp/aic_bsp_driver.h
+index df14e65..0ef69cc 100644
+--- a/src/SDIO/driver_fw/driver/aic8800/aic8800_bsp/aic_bsp_driver.h
++++ b/src/SDIO/driver_fw/driver/aic8800/aic8800_bsp/aic_bsp_driver.h
+@@ -46,17 +46,27 @@ extern int aicwf_dbg_level_bsp;
+ 
+ #define AICWF_LOG		"AICWFDBG("
+ 
++/*
++ * Kernel log level of each message level: LOGERROR is for errors, everything
++ * else is debug output that is only enabled through aicwf_dbg_level_bsp.
++ */
++#define AICWF_KERN_LOGERROR	KERN_ERR
++#define AICWF_KERN_LOGINFO	KERN_DEBUG
++#define AICWF_KERN_LOGTRACE	KERN_DEBUG
++#define AICWF_KERN_LOGDEBUG	KERN_DEBUG
++#define AICWF_KERN_LOGDATA	KERN_DEBUG
++
+ #define AICWFDBG(level, args, arg...)	\
+ do {	\
+ 	if (aicwf_dbg_level_bsp & level) {	\
+-		printk(AICWF_LOG#level")\t" args, ##arg); \
++		printk(AICWF_KERN_##level AICWF_LOG#level")\t" args, ##arg); \
+ 	}	\
+ } while (0)
+ 
+ #define RWNX_DBG(fmt, ...)	\
+ do {	\
+ 	if (aicwf_dbg_level_bsp & LOGTRACE) {	\
+-		printk(AICWF_LOG"LOGTRACE)\t"fmt , ##__VA_ARGS__); 	\
++		printk(KERN_DEBUG AICWF_LOG"LOGTRACE)\t"fmt , ##__VA_ARGS__); 	\
+ 	}	\
+ } while (0)
+ 
+diff --git a/src/SDIO/driver_fw/driver/aic8800/aic8800_bsp/aic_bsp_main.c b/src/SDIO/driver_fw/driver/aic8800/aic8800_bsp/aic_bsp_main.c
+index 9a36d28..44ddc39 100644
+--- a/src/SDIO/driver_fw/driver/aic8800/aic8800_bsp/aic_bsp_main.c
++++ b/src/SDIO/driver_fw/driver/aic8800/aic8800_bsp/aic_bsp_main.c
+@@ -301,7 +301,7 @@ static ssize_t cpmode_store(struct device *dev,
+ 	}
+ 
+ 	aicbsp_info.cpmode = val;
+-	printk("%s, set mode to: %lu[%s] done\n", __func__, val, aicbsp_firmware_list[val].desc);
++	pr_debug("%s, set mode to: %lu[%s] done\n", __func__, val, aicbsp_firmware_list[val].desc);
+ 
+ 	return count;
+ }
+@@ -412,8 +412,8 @@ module_param(adap_test, int, 0660);
+ static int __init aicbsp_init(void)
+ {
+ 	int ret;
+-	printk("%s\n", __func__);
+-	printk("RELEASE_DATE:%s\r\n", RELEASE_DATE);
++	pr_debug("%s\n", __func__);
++	pr_debug("RELEASE_DATE:%s\r\n", RELEASE_DATE);
+ 
+ 	aicbsp_info.cpmode = testmode;
+ 
+@@ -466,7 +466,7 @@ static void __exit aicbsp_exit(void)
+ #ifdef CONFIG_PREALLOC_TXQ
+     aicwf_prealloc_txq_free();
+ #endif
+-	printk("%s\n", __func__);
++	pr_debug("%s\n", __func__);
+ }
+ 
+ module_init(aicbsp_init);
+diff --git a/src/SDIO/driver_fw/driver/aic8800/aic8800_bsp/aicsdio.c b/src/SDIO/driver_fw/driver/aic8800/aic8800_bsp/aicsdio.c
+index c873db9..ab3025c 100644
+--- a/src/SDIO/driver_fw/driver/aic8800/aic8800_bsp/aicsdio.c
++++ b/src/SDIO/driver_fw/driver/aic8800/aic8800_bsp/aicsdio.c
+@@ -115,7 +115,7 @@ static int aicbsp_dummy_probe(struct sdio_func *func, const struct sdio_device_i
+ 		func->vendor != SDIO_VENDOR_ID_AIC8800D80 &&
+ 		func->device != SDIO_DEVICE_ID_AIC8800D80 &&
+ 		func->device != SDIO_DEVICE_ID_AIC8800D80_FUNC2){
+-			printk("VID:%x DID:%X \r\n", func->vendor, func->device);
++			pr_debug("VID:%x DID:%X \r\n", func->vendor, func->device);
+ 			aicbsp_load_fw_in_fdrv = true;
+     }
+ 
+@@ -236,7 +236,7 @@ err1:
+ 	aicbsp_platform_power_off();
+ 
+ err0:
+-	sdio_dbg("%s, fail to set %s power state to %d\n", __func__, aicbsp_subsys_name(subsys), state);
++	pr_err("aicbsp: %s, fail to set %s power state to %d\n", __func__, aicbsp_subsys_name(subsys), state);
+ 	mutex_unlock(&aicbsp_power_lock);
+ 	return -1;
+ }
+@@ -374,7 +374,7 @@ static int aicbsp_sdio_probe(struct sdio_func *func,
+ 	bus_if->bus_priv.sdio = sdiodev;
+ 	if(sdiodev->chipid == PRODUCT_ID_AIC8800DC || sdiodev->chipid == PRODUCT_ID_AIC8800DW){
+ 		dev_set_drvdata(&sdiodev->func_msg->dev, bus_if);
+-		printk("the device is PRODUCT_ID_AIC8800DC \n");
++		pr_debug("the device is PRODUCT_ID_AIC8800DC \n");
+ 	}
+ 	dev_set_drvdata(&func->dev, bus_if);
+ 	sdiodev->dev = &func->dev;
+@@ -419,7 +419,7 @@ static void aicbsp_sdio_remove(struct sdio_func *func)
+ 
+ 	AICWFDBG(LOGINFO, "%s\n", __func__);
+ 	if (aicbsp_sdiodev == NULL) {
+-		AICWFDBG(LOGERROR, "%s: allready unregister\n", __func__);
++		AICWFDBG(LOGINFO, "%s: allready unregister\n", __func__);
+ 		goto done;
+ 	}
+ 	if (func == NULL) {
+@@ -484,14 +484,14 @@ static int aicbsp_sdio_suspend(struct device *dev)
+ 
+ 	sdio_flags = sdio_get_host_pm_caps(func);
+ 	if (!(sdio_flags & MMC_PM_KEEP_POWER)) {
+-		sdio_dbg("%s: can't keep power while host is suspended\n", __func__);
++		pr_warn("aicbsp: %s: can't keep power while host is suspended\n", __func__);
+ 		return  -EINVAL;
+ 	}
+ 
+ 	/* keep power while host suspended */
+ 	err = sdio_set_host_pm_flags(func, MMC_PM_KEEP_POWER);
+ 	if (err) {
+-		sdio_dbg("%s: error while trying to keep power\n", __func__);
++		pr_err("aicbsp: %s: error while trying to keep power\n", __func__);
+ 		return err;
+ 	}
+ 
+@@ -574,7 +574,7 @@ static int aicbsp_platform_power_on(void)
+ 	sema_init(&aic_chipup_sem, 0);
+ 	ret = aicbsp_reg_sdio_notify(&aic_chipup_sem);
+ 	if (ret) {
+-		sdio_dbg("%s aicbsp_reg_sdio_notify fail(%d)\n", __func__, ret);
++		pr_err("aicbsp: %s aicbsp_reg_sdio_notify fail(%d)\n", __func__, ret);
+ 			return ret;
+ 	}
+ 
+@@ -589,7 +589,7 @@ static int aicbsp_platform_power_on(void)
+ 	if (down_timeout(&aic_chipup_sem, msecs_to_jiffies(2000)) == 0) {
+ 		aicbsp_unreg_sdio_notify();
+ 		if(aicbsp_load_fw_in_fdrv){
+-			printk("%s load fw in fdrv\r\n", __func__);
++			pr_debug("%s load fw in fdrv\r\n", __func__);
+ 			return -1;
+ 		}
+ 		return 0;
+@@ -651,7 +651,7 @@ int aicbsp_sdio_init(void)
+ 		//may add mmc_rescan here
+ 	}
+ 	if (down_timeout(&aicbsp_probe_semaphore, msecs_to_jiffies(2000)) != 0){
+-		printk("%s aicbsp_sdio_probe fail\r\n", __func__);
++		pr_err("%s aicbsp_sdio_probe fail\r\n", __func__);
+ 		return -1;
+ 	}
+ 
+@@ -1042,7 +1042,7 @@ static int aicwf_sdio_tx_msg(struct aic_sdio_dev *sdiodev)
+ 		while ((buffer_cnt <= 0 || (buffer_cnt > 0 && len > (buffer_cnt * BUFFER_SIZE))) && retry < 10) {
+ 			retry++;
+ 			buffer_cnt = aicwf_sdio_flow_ctrl(sdiodev);
+-			printk("buffer_cnt = %d\n", buffer_cnt);
++			pr_debug("buffer_cnt = %d\n", buffer_cnt);
+ 		}
+ 	}
+ 	down(&sdiodev->tx_priv->cmd_txsema);
+@@ -1714,7 +1714,7 @@ void aicwf_sdio_release(struct aic_sdio_dev *sdiodev)
+ 
+ 	sdio_dbg("%s\n", __func__);
+ 	if (sdiodev->func == NULL) {
+-		printk("%s, NULL sdio func\n", __func__);
++		pr_err("%s, NULL sdio func\n", __func__);
+ 		return;
+ 	}
+ 
+diff --git a/src/SDIO/driver_fw/driver/aic8800/aic8800_bsp/aicsdio_txrxif.h b/src/SDIO/driver_fw/driver/aic8800/aic8800_bsp/aicsdio_txrxif.h
+index 801e0ea..a4c53aa 100644
+--- a/src/SDIO/driver_fw/driver/aic8800/aic8800_bsp/aicsdio_txrxif.h
++++ b/src/SDIO/driver_fw/driver/aic8800/aic8800_bsp/aicsdio_txrxif.h
+@@ -34,8 +34,8 @@
+ #define sdio_err(fmt, ...)          pr_err("aicbsp: sdio_err:<%s,%d>: " fmt, __func__, __LINE__, ##__VA_ARGS__)
+ #define usb_err(fmt, ...)           pr_err("aicbsp: usb_err:<%s,%d>: " fmt, __func__, __LINE__, ##__VA_ARGS__)
+ #if DBG_LEVEL >= DEBUG_DEBUG_LEVEL
+-#define sdio_dbg(fmt, ...)          printk("aicbsp: " fmt, ##__VA_ARGS__)
+-#define usb_dbg(fmt, ...)           printk("aicbsp: " fmt, ##__VA_ARGS__)
++#define sdio_dbg(fmt, ...)          pr_debug("aicbsp: " fmt, ##__VA_ARGS__)
++#define usb_dbg(fmt, ...)           pr_debug("aicbsp: " fmt, ##__VA_ARGS__)
+ #else
+ #define sdio_dbg(fmt, ...)
+ #define usb_dbg(fmt, ...)
+diff --git a/src/SDIO/driver_fw/driver/aic8800/aic8800_btlpm/aic_bluetooth_main.c b/src/SDIO/driver_fw/driver/aic8800/aic8800_btlpm/aic_bluetooth_main.c
+index 3ec3247..0d5a741 100644
+--- a/src/SDIO/driver_fw/driver/aic8800/aic8800_btlpm/aic_bluetooth_main.c
++++ b/src/SDIO/driver_fw/driver/aic8800/aic8800_btlpm/aic_bluetooth_main.c
+@@ -28,7 +28,7 @@ static struct platform_driver aicbt_driver = {
+ static int __init aic_bluetooth_mod_init(void)
+ {
+ 	int ret;
+-	printk("%s\n", __func__);
++	pr_debug("%s\n", __func__);
+ 	ret = platform_driver_register(&aicbt_driver);
+ 	if (ret) {
+ 		pr_err("register platform driver failed: %d\n", ret);
+@@ -71,7 +71,7 @@ err0:
+ 
+ static void __exit aic_bluetooth_mod_exit(void)
+ {
+-	printk("%s\n", __func__);
++	pr_debug("%s\n", __func__);
+ #if defined(ANDROID_PLATFORM) && !defined(CONFIG_PLATFORM_ROCKCHIP) && !defined(CONFIG_PLATFORM_ROCKCHIP2)
+ 	bluesleep_exit(aicbt_pdev);
+ #endif
+diff --git a/src/SDIO/driver_fw/driver/aic8800/aic8800_btlpm/rfkill.c b/src/SDIO/driver_fw/driver/aic8800/aic8800_btlpm/rfkill.c
+index bba9619..9f07f3d 100644
+--- a/src/SDIO/driver_fw/driver/aic8800/aic8800_btlpm/rfkill.c
++++ b/src/SDIO/driver_fw/driver/aic8800/aic8800_btlpm/rfkill.c
+@@ -30,14 +30,14 @@ static const char bt_name[] = "bluetooth";
+ 
+ static int bluetooth_set_power(void *data, bool blocked)
+ {
+-	pr_info("%s: start_block=%d\n", __func__, blocked);
++	pr_debug("%s: start_block=%d\n", __func__, blocked);
+ 	if (!blocked) {
+ 		aicbsp_set_subsys(AIC_BLUETOOTH, AIC_PWR_ON);
+ 	} else {
+ 		aicbsp_set_subsys(AIC_BLUETOOTH, AIC_PWR_OFF);
+ 	}
+ 
+-	pr_info("%s: end_block=%d\n", __func__, blocked);
++	pr_debug("%s: end_block=%d\n", __func__, blocked);
+ 	return 0;
+ }
+ 
+@@ -50,7 +50,7 @@ int rfkill_bluetooth_init(struct platform_device *pdev)
+ 
+ 	int rc = 0;
+ 
+-	pr_info("-->%s\n", __func__);
++	pr_debug("-->%s\n", __func__);
+ 	bt_rfk = rfkill_alloc(bt_name, &pdev->dev, RFKILL_TYPE_BLUETOOTH,
+ 			&rfkill_bluetooth_ops, NULL);
+ 	if (!bt_rfk) {
+@@ -63,7 +63,7 @@ int rfkill_bluetooth_init(struct platform_device *pdev)
+ 	if (rc)
+ 		goto err_rfkill_reg;
+ 
+-	pr_info("<--%s\n", __func__);
++	pr_debug("<--%s\n", __func__);
+ 
+ 	return 0;
+ 
+@@ -75,10 +75,10 @@ err_rfkill_alloc:
+ 
+ int rfkill_bluetooth_remove(struct platform_device *dev)
+ {
+-	pr_info("-->%s\n", __func__);
++	pr_debug("-->%s\n", __func__);
+ 	rfkill_unregister(bt_rfk);
+ 	rfkill_destroy(bt_rfk);
+-	pr_info("<--%s\n", __func__);
++	pr_debug("<--%s\n", __func__);
+ 	return 0;
+ }
+ 
+diff --git a/src/SDIO/driver_fw/driver/aic8800/aic8800_fdrv/aic_priv_cmd.c b/src/SDIO/driver_fw/driver/aic8800/aic8800_fdrv/aic_priv_cmd.c
+index 69c0475..fe0c2ed 100644
+--- a/src/SDIO/driver_fw/driver/aic8800/aic8800_fdrv/aic_priv_cmd.c
++++ b/src/SDIO/driver_fw/driver/aic8800/aic8800_fdrv/aic_priv_cmd.c
+@@ -208,7 +208,7 @@ static int parse_line (char *line, char *argv[])
+ 		*line++ = '\0';         /* terminate current arg     */
+ 	}
+ 
+-	printk("** Too many args (max. %d) **\n", CMD_MAXARGS);
++	pr_err("** Too many args (max. %d) **\n", CMD_MAXARGS);
+ 
+ 	return nargs;
+ }
+@@ -1282,7 +1282,7 @@ static int aic_priv_cmd_set_txpwr_loss(struct rwnx_hw *rwnx_hw, int argc, char *
+ 	s8_l func;
+ 	if (argc > 1) {
+ 		func = (s8_l)command_strtoul(argv[1], NULL, 10);
+-		printk("set txpwr loss: %d\n", func);
++		pr_info("set txpwr loss: %d\n", func);
+ 		if (g_rwnx_plat->sdiodev->chipid == PRODUCT_ID_AIC8800D80 ||
+ 			g_rwnx_plat->sdiodev->chipid == PRODUCT_ID_AIC8800D80N ||
+ 			g_rwnx_plat->sdiodev->chipid == PRODUCT_ID_AIC8800D80WN){
+@@ -1298,7 +1298,7 @@ static int aic_priv_cmd_set_txpwr_loss(struct rwnx_hw *rwnx_hw, int argc, char *
+ 			AICWFDBG(LOGINFO,"error:don't support 8800D");
+ 		}
+ 	} else {
+-		printk("wrong args\n");
++		pr_err("wrong args\n");
+ 		return -EINVAL;
+ 	}
+ 	return 0;
+@@ -1624,10 +1624,10 @@ static const struct aic_priv_cmd aic_priv_commands[] = {
+ static void print_help(const char *cmd)
+ {
+ 	int n;
+-	printk("commands:\n");
++	pr_info("commands:\n");
+ 	for (n = 0; aic_priv_commands[n].cmd; n++) {
+ 		if (cmd != NULL)
+-			printk("%s %s\n", aic_priv_commands[n].cmd, aic_priv_commands[n].usage);
++			pr_info("%s %s\n", aic_priv_commands[n].cmd, aic_priv_commands[n].usage);
+ 	}
+ }
+ 
+@@ -1823,7 +1823,7 @@ int android_priv_cmd(struct net_device *net, struct ifreq *ifr, int cmd)
+ 		}
+ 	}
+ 	if ((priv_cmd.total_len > PRIVATE_COMMAND_MAX_LEN) || (priv_cmd.total_len < 0)) {
+-		printk("%s: buf length invalid:%d\n", __FUNCTION__, priv_cmd.total_len);
++		pr_err("%s: buf length invalid:%d\n", __FUNCTION__, priv_cmd.total_len);
+ 		ret = -EINVAL;
+ 		goto exit;
+ 	}
+@@ -1832,7 +1832,7 @@ int android_priv_cmd(struct net_device *net, struct ifreq *ifr, int cmd)
+ 	command = kmalloc((buf_size + 1), GFP_KERNEL);
+ 
+ 	if (!command) {
+-		printk("%s: failed to allocate memory\n", __FUNCTION__);
++		pr_err("%s: failed to allocate memory\n", __FUNCTION__);
+ 		ret = -ENOMEM;
+ 		goto exit;
+ 	}
+@@ -1858,7 +1858,7 @@ int android_priv_cmd(struct net_device *net, struct ifreq *ifr, int cmd)
+ 			goto exit;
+ 			}
+ 			if (!country || strlen(country) < RWNX_COUNTRY_CODE_LEN) {
+-				printk("%s: invalid country code\n", __func__);
++				pr_err("%s: invalid country code\n", __func__);
+ 				ret = -EINVAL;
+ 				goto exit;
+ 			}
+@@ -1876,7 +1876,7 @@ int android_priv_cmd(struct net_device *net, struct ifreq *ifr, int cmd)
+ 			regdomain = getRegdomainFromRwnxDB(vif->rwnx_hw->wiphy, country);
+ #if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 0, 0)
+ 			if((ret = regulatory_set_wiphy_regd(vif->rwnx_hw->wiphy, regdomain))){
+-				printk("regulatory_set_wiphy_regd fail \r\n");
++				pr_err("regulatory_set_wiphy_regd fail \r\n");
+ 			}
+ #else
+ 			wiphy_apply_custom_regulatory(vif->rwnx_hw->wiphy, regdomain);
+@@ -1952,14 +1952,14 @@ int android_priv_cmd(struct net_device *net, struct ifreq *ifr, int cmd)
+ 			command[0] = '\0';
+ 		}
+ 		if (bytes_written >= priv_cmd.total_len) {
+-			printk("%s: err. bytes_written:%d >= buf_size:%d \n",
++			pr_err("%s: err. bytes_written:%d >= buf_size:%d \n",
+ 				__FUNCTION__, bytes_written, buf_size);
+ 			goto exit;
+ 		}
+ 		bytes_written++;
+ 		priv_cmd.used_len = bytes_written;
+ 		if (copy_to_user(priv_cmd.buf, command, bytes_written)) {
+-			printk("%s: failed to copy data to user buffer\n", __FUNCTION__);
++			pr_err("%s: failed to copy data to user buffer\n", __FUNCTION__);
+ 			ret = -EFAULT;
+ 		}
+ 	} else {
+diff --git a/src/SDIO/driver_fw/driver/aic8800/aic8800_fdrv/aic_vendor.c b/src/SDIO/driver_fw/driver/aic8800/aic8800_fdrv/aic_vendor.c
+index a869ee9..c27b90b 100644
+--- a/src/SDIO/driver_fw/driver/aic8800/aic8800_fdrv/aic_vendor.c
++++ b/src/SDIO/driver_fw/driver/aic8800/aic8800_fdrv/aic_vendor.c
+@@ -77,7 +77,7 @@ int aic_dev_stop_mkeep_alive(struct rwnx_hw *rwnx_hw, struct rwnx_vif *rwnx_vif,
+ 	if (rwnx_vif->wdev.iftype != NL80211_IFTYPE_STATION)
+ 		return res;
+ 
+-	printk("%s execution\n", __func__);
++	pr_debug("%s execution\n", __func__);
+ 
+ 	//add send stop keep alive
+ 	res = 0;
+@@ -102,7 +102,7 @@ static int aicwf_vendor_start_mkeep_alive(struct wiphy *wiphy, struct wireless_d
+ 	struct rwnx_hw *rwnx_hw = wiphy_priv(wiphy);
+ 	struct rwnx_vif *rwnx_vif = container_of(wdev, struct rwnx_vif, wdev);
+ 	gfp_t kflags = in_atomic() ? GFP_ATOMIC : GFP_KERNEL;
+-	printk("%s\n", __func__);
++	pr_debug("%s\n", __func__);
+ 
+ 	nla_for_each_attr(iter, data, len, rem) {
+ 		type = nla_type(iter);
+@@ -120,13 +120,13 @@ static int aicwf_vendor_start_mkeep_alive(struct wiphy *wiphy, struct wireless_d
+ 		case MKEEP_ALIVE_ATTRIBUTE_IP_PKT:
+ 			if (!ip_pkt_len) {
+ 				ret = -EINVAL;
+-				printk("ip packet length is 0\n");
++				pr_err("ip packet length is 0\n");
+ 				goto exit;
+ 			}
+ 			ip_pkt = (u8 *)kzalloc(ip_pkt_len, kflags);
+ 			if (ip_pkt == NULL) {
+ 				ret = -ENOMEM;
+-				printk("Failed to allocate mem for ip packet\n");
++				pr_err("Failed to allocate mem for ip packet\n");
+ 				goto exit;
+ 			}
+ 			memcpy(ip_pkt, (u8 *)nla_data(iter), ip_pkt_len);
+@@ -149,14 +149,14 @@ static int aicwf_vendor_start_mkeep_alive(struct wiphy *wiphy, struct wireless_d
+ 
+ 	if (ip_pkt == NULL) {
+ 		ret = -EINVAL;
+-		printk("ip packet is NULL\n");
++		pr_err("ip packet is NULL\n");
+ 		goto exit;
+ 	}
+ 
+ 	ret = aic_dev_start_mkeep_alive(rwnx_hw, rwnx_vif, mkeep_alive_id, ip_pkt, ip_pkt_len, src_mac,
+ 		dst_mac, period_msec);
+ 	if (ret < 0) {
+-		printk("start_mkeep_alive is failed ret: %d\n", ret);
++		pr_err("start_mkeep_alive is failed ret: %d\n", ret);
+ 	}
+ 
+ exit:
+@@ -176,7 +176,7 @@ static int aicwf_vendor_stop_mkeep_alive(struct wiphy *wiphy, struct wireless_de
+ 	struct rwnx_hw *rwnx_hw = wiphy_priv(wiphy);
+ 	struct rwnx_vif *rwnx_vif = container_of(wdev, struct rwnx_vif, wdev);
+ 
+-	printk("%s\n", __func__);
++	pr_debug("%s\n", __func__);
+ 	nla_for_each_attr(iter, data, len, rem) {
+ 		type = nla_type(iter);
+ 		switch (type) {
+@@ -192,7 +192,7 @@ static int aicwf_vendor_stop_mkeep_alive(struct wiphy *wiphy, struct wireless_de
+ 
+ 	ret = aic_dev_stop_mkeep_alive(rwnx_hw, rwnx_vif, mkeep_alive_id);
+ 	if (ret < 0) {
+-		printk("stop_mkeep_alive is failed ret: %d\n", ret);
++		pr_err("stop_mkeep_alive is failed ret: %d\n", ret);
+ 	}
+ 
+ 	return ret;
+@@ -334,7 +334,7 @@ static int aicwf_vendor_subcmd_set_country_code(struct wiphy *wiphy, struct wire
+ 		type = nla_type(iter);
+ 		switch (type) {
+ 		case ANDR_WIFI_ATTRIBUTE_COUNTRY:
+-			printk("%s(%d), ANDR_WIFI_ATTRIBUTE_COUNTRY: %s\n", __func__, __LINE__, (char *)nla_data(iter));
++			pr_debug("%s(%d), ANDR_WIFI_ATTRIBUTE_COUNTRY: %s\n", __func__, __LINE__, (char *)nla_data(iter));
+             country = (char *)nla_data(iter);
+             
+             AICWFDBG(LOGINFO, "%s country code:%c%c\n", __func__, 
+@@ -344,7 +344,7 @@ static int aicwf_vendor_subcmd_set_country_code(struct wiphy *wiphy, struct wire
+             regdomain = getRegdomainFromRwnxDB(rwnx_hw->wiphy, country);
+ #if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 0, 0)
+             if((ret = regulatory_set_wiphy_regd(rwnx_hw->wiphy, regdomain))){
+-                printk("regulatory_set_wiphy_regd fail \r\n");
++                pr_err("regulatory_set_wiphy_regd fail \r\n");
+             }
+ #else
+             wiphy_apply_custom_regulatory(rwnx_hw->wiphy, regdomain);
+@@ -848,7 +848,7 @@ static int aicwf_vendor_sub_cmd_set_mac(struct wiphy *wiphy, struct wireless_dev
+ 		switch (type) {
+ 		case WIFI_VENDOR_ATTR_DRIVER_MAC_ADDR:
+ 			memcpy(mac, nla_data(iter), ETH_ALEN);
+-			printk("%s, %02X:%02X:%02X:%02X:%02X:%02X\n", __func__,
++			pr_debug("%s, %02X:%02X:%02X:%02X:%02X:%02X\n", __func__,
+ 					mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+ 			break;
+ 		default:
+diff --git a/src/SDIO/driver_fw/driver/aic8800/aic8800_fdrv/aicwf_compat_8800dc.c b/src/SDIO/driver_fw/driver/aic8800/aic8800_fdrv/aicwf_compat_8800dc.c
+index 3e68283..9a64bc3 100644
+--- a/src/SDIO/driver_fw/driver/aic8800/aic8800_fdrv/aicwf_compat_8800dc.c
++++ b/src/SDIO/driver_fw/driver/aic8800/aic8800_fdrv/aicwf_compat_8800dc.c
+@@ -385,7 +385,7 @@ int aicwf_fdrv_dpd_result_apply_8800dc(struct rwnx_hw *rwnx_hw, rf_misc_ram_lite
+     uint32_t ram_base_addr, ram_byte_cnt;
+     AICWFDBG(LOGINFO, "bit_mask[1]=%x\n", dpd_res->bit_mask[1]);
+     if (dpd_res->bit_mask[1] == 0) {
+-        AICWFDBG(LOGERROR, "void dpd_res, bypass it.\n");
++        AICWFDBG(LOGINFO, "void dpd_res, bypass it.\n");
+         return 0;
+     }
+     if (testmode == 1) {
+@@ -513,14 +513,14 @@ int aicwf_fdrv_misc_ram_init_8800dc(struct rwnx_hw *rwnx_hw)
+         cfg_base = RAM_LMAC_FW_ADDR + 0x0164;
+     }
+     // init misc ram
+-    printk("%s\n", __func__);
++    pr_debug("%s\n", __func__);
+     ret = rwnx_send_dbg_mem_read_req(rwnx_hw, cfg_base + 0x14, &cfm);
+     if (ret) {
+         AICWFDBG(LOGERROR, "rf misc ram[0x%x] rd fail: %d\n", cfg_base + 0x14, ret);
+         return ret;
+     }
+     misc_ram_addr = cfm.memdata;
+-    AICWFDBG(LOGERROR, "misc_ram_addr=%x\n", misc_ram_addr);
++    AICWFDBG(LOGINFO, "misc_ram_addr=%x\n", misc_ram_addr);
+     for (i = 0; i < (misc_ram_size / 4); i++) {
+         ret = rwnx_send_dbg_mem_write_req(rwnx_hw, misc_ram_addr + i * 4, 0);
+         if (ret) {
+diff --git a/src/SDIO/driver_fw/driver/aic8800/aic8800_fdrv/aicwf_debug.h b/src/SDIO/driver_fw/driver/aic8800/aic8800_fdrv/aicwf_debug.h
+index 6a84042..c1f8a86 100644
+--- a/src/SDIO/driver_fw/driver/aic8800/aic8800_fdrv/aicwf_debug.h
++++ b/src/SDIO/driver_fw/driver/aic8800/aic8800_fdrv/aicwf_debug.h
+@@ -22,17 +22,33 @@ void rwnx_data_dump(char* tag, void* data, unsigned long len);
+ 
+ #define AICWF_LOG		"AICWFDBG("
+ 
++/*
++ * Kernel log level of each message level: LOGERROR is for errors, everything
++ * else is debug output that is only enabled through aicwf_dbg_level.
++ */
++#define AICWF_KERN_LOGERROR	KERN_ERR
++#define AICWF_KERN_LOGINFO	KERN_DEBUG
++#define AICWF_KERN_LOGTRACE	KERN_DEBUG
++#define AICWF_KERN_LOGDEBUG	KERN_DEBUG
++#define AICWF_KERN_LOGDATA	KERN_DEBUG
++#define AICWF_KERN_LOGSTEER	KERN_DEBUG
++#define AICWF_KERN_LOGSDPWRC	KERN_DEBUG
++#define AICWF_KERN_LOGWAKELOCK	KERN_DEBUG
++#define AICWF_KERN_LOGRXPOLL	KERN_DEBUG
++#define AICWF_KERN_LOGIRQ	KERN_DEBUG
++#define AICWF_KERN_LOGFW	KERN_DEBUG
++
+ #define AICWFDBG(level, args, arg...)	\
+ do {	\
+ 	if (aicwf_dbg_level & level) {	\
+-		printk(AICWF_LOG#level")\t" args, ##arg); \
++		printk(AICWF_KERN_##level AICWF_LOG#level")\t" args, ##arg); \
+ 	}	\
+ } while (0)
+ 
+ #define RWNX_DBG(fmt, ...)	\
+ do {	\
+ 	if (aicwf_dbg_level & LOGTRACE) {	\
+-		printk(AICWF_LOG"LOGTRACE)\t"fmt , ##__VA_ARGS__); 	\
++		printk(KERN_DEBUG AICWF_LOG"LOGTRACE)\t"fmt , ##__VA_ARGS__); 	\
+ 	}	\
+ } while (0)
+ 
+diff --git a/src/SDIO/driver_fw/driver/aic8800/aic8800_fdrv/aicwf_rx_prealloc.c b/src/SDIO/driver_fw/driver/aic8800/aic8800_fdrv/aicwf_rx_prealloc.c
+index 59502b8..8db20d3 100644
+--- a/src/SDIO/driver_fw/driver/aic8800/aic8800_fdrv/aicwf_rx_prealloc.c
++++ b/src/SDIO/driver_fw/driver/aic8800/aic8800_fdrv/aicwf_rx_prealloc.c
+@@ -20,7 +20,7 @@ struct rx_buff *aicwf_prealloc_rxbuff_alloc(spinlock_t *lock)
+     spin_lock_irqsave(lock, flags);
+     if (list_empty(&aic_rx_buff_list.rxbuff_list)) {
+         spin_unlock_irqrestore(lock, flags);
+-        printk("%s %d, rxbuff list is empty\n", __func__, __LINE__);
++        pr_err("%s %d, rxbuff list is empty\n", __func__, __LINE__);
+         return NULL;
+     } else {
+ 		rxbuff = list_first_entry(&aic_rx_buff_list.rxbuff_list,
+@@ -54,7 +54,7 @@ int aicwf_prealloc_init()
+     struct rx_buff *rxbuff;
+     int i = 0;
+ 
+-    printk("%s enter\n", __func__);
++    pr_debug("%s enter\n", __func__);
+     INIT_LIST_HEAD(&aic_rx_buff_list.rxbuff_list);
+     
+ 	for (i = 0 ; i < aic_rxbuff_num_max ; i++) {
+@@ -62,7 +62,7 @@ int aicwf_prealloc_init()
+         if (rxbuff) {
+             rxbuff->data = kzalloc(aic_rxbuff_size, GFP_KERNEL);
+             if (rxbuff->data == NULL) {
+-                printk("failed to alloc rxbuff data\n");
++                pr_err("failed to alloc rxbuff data\n");
+                 kfree(rxbuff);
+                 continue;
+             }
+@@ -75,7 +75,7 @@ int aicwf_prealloc_init()
+         }
+     }
+ 
+-	printk("pre alloc rxbuff list len: %d\n", (int)atomic_read(&aic_rx_buff_list.rxbuff_list_len));
++	pr_debug("pre alloc rxbuff list len: %d\n", (int)atomic_read(&aic_rx_buff_list.rxbuff_list_len));
+     return 0;
+ }
+ 
+@@ -84,9 +84,9 @@ void aicwf_prealloc_exit()
+     struct rx_buff *rxbuff;
+     struct rx_buff *pos;
+     
+-    printk("%s enter\n", __func__);
++    pr_debug("%s enter\n", __func__);
+ 
+-	printk("free pre alloc rxbuff list %d\n", (int)atomic_read(&aic_rx_buff_list.rxbuff_list_len));
++	pr_debug("free pre alloc rxbuff list %d\n", (int)atomic_read(&aic_rx_buff_list.rxbuff_list_len));
+     list_for_each_entry_safe(rxbuff, pos, &aic_rx_buff_list.rxbuff_list, queue) {
+         list_del_init(&rxbuff->queue);
+         kfree(rxbuff->data);
+diff --git a/src/SDIO/driver_fw/driver/aic8800/aic8800_fdrv/aicwf_sdio.c b/src/SDIO/driver_fw/driver/aic8800/aic8800_fdrv/aicwf_sdio.c
+index f1a337a..f7cfcc0 100644
+--- a/src/SDIO/driver_fw/driver/aic8800/aic8800_fdrv/aicwf_sdio.c
++++ b/src/SDIO/driver_fw/driver/aic8800/aic8800_fdrv/aicwf_sdio.c
+@@ -1292,7 +1292,7 @@ void aicwf_sdio_exit(void)
+ #endif
+ 		rwnx_platform_deinit(g_rwnx_plat->sdiodev->rwnx_hw);
+ 	}else{
+-		AICWFDBG(LOGERROR, "%s g_rwnx_plat is not ready \r\n", __func__);
++		AICWFDBG(LOGINFO, "%s g_rwnx_plat is not ready \r\n", __func__);
+ 	}
+ 
+     udelay(500);
+@@ -1803,7 +1803,7 @@ struct rx_buff *aicwf_sdio_readframes(struct aic_sdio_dev *sdiodev)
+ 	size = sdiodev->rx_priv->data_len;
+ 	rxbuff =  aicwf_prealloc_rxbuff_alloc(&sdiodev->rx_priv->rxbuff_lock);
+ 	if (rxbuff == NULL) {
+-		printk("failed to alloc rxbuff\n");
++		pr_err("failed to alloc rxbuff\n");
+ 		return NULL;
+ 	}
+ 	rxbuff->len = 0;
+@@ -1813,7 +1813,7 @@ struct rx_buff *aicwf_sdio_readframes(struct aic_sdio_dev *sdiodev)
+ 
+ 	ret = aicwf_sdio_recv_pkt(sdiodev, rxbuff, size);
+ 	if (ret) {
+-		printk("%s %d, sdio recv pkt fail\n", __func__, __LINE__);
++		pr_err("%s %d, sdio recv pkt fail\n", __func__, __LINE__);
+ 		aicwf_prealloc_rxbuff_free(rxbuff, &sdiodev->rx_priv->rxbuff_lock);
+ 		return NULL;
+ 	}
+@@ -2835,7 +2835,7 @@ static void aicwf_sdio_enq_rxpkt(struct aic_sdio_dev *sdiodev, struct sk_buff *p
+ 	#ifdef CONFIG_PREALLOC_RX_SKB
+ 	if (!aicwf_rxbuff_enqueue(sdiodev->dev, &rx_priv->rxq, pkt)) {
+ 		spin_unlock_irqrestore(&rx_priv->rxqlock, flags);
+-		printk("%s %d, enqueue rxq fail\n", __func__, __LINE__);
++		pr_err("%s %d, enqueue rxq fail\n", __func__, __LINE__);
+ 		aicwf_prealloc_rxbuff_free(pkt, &rx_priv->rxbuff_lock);
+ 		return;
+     }
+@@ -2885,7 +2885,7 @@ void aicwf_sdio_hal_irqhandler(struct sdio_func *func)
+ 
+ #ifdef CONFIG_PREALLOC_RX_SKB
+ 	if (list_empty(&aic_rx_buff_list.rxbuff_list)) {
+-		printk("%s %d, rxbuff list is empty\n", __func__, __LINE__);
++		pr_err("%s %d, rxbuff list is empty\n", __func__, __LINE__);
+ 		rwnx_wakeup_unlock(sdiodev->rwnx_hw->ws_irqrx);
+ 		return;
+ 	}
+diff --git a/src/SDIO/driver_fw/driver/aic8800/aic8800_fdrv/aicwf_tcp_ack.c b/src/SDIO/driver_fw/driver/aic8800/aic8800_fdrv/aicwf_tcp_ack.c
+index d74bd8d..02a04f8 100644
+--- a/src/SDIO/driver_fw/driver/aic8800/aic8800_fdrv/aicwf_tcp_ack.c
++++ b/src/SDIO/driver_fw/driver/aic8800/aic8800_fdrv/aicwf_tcp_ack.c
+@@ -9,7 +9,7 @@ struct msg_buf *intf_tcp_alloc_msg(struct msg_buf *msg)
+ 	int len=sizeof(struct msg_buf) ;
+ 	msg = kzalloc(len , /*GFP_KERNEL*/GFP_ATOMIC);
+ 	if(!msg)
+-		printk("%s: alloc failed \n", __func__);
++		pr_err("%s: alloc failed \n", __func__);
+ 	memset(msg,0,len);
+ 	return msg;
+ }
+@@ -66,7 +66,7 @@ void tcp_ack_init(struct rwnx_hw *priv)
+ 	struct tcp_ack_info *ack_info;
+ 	struct tcp_ack_manage *ack_m = &priv->ack_m;
+ 
+-	printk("%s \n",__func__);
++	pr_debug("%s \n",__func__);
+ 	memset(ack_m, 0, sizeof(struct tcp_ack_manage));
+ 	ack_m->priv = priv;
+ 	spin_lock_init(&ack_m->lock);
+@@ -99,7 +99,7 @@ void tcp_ack_deinit(struct rwnx_hw *priv)
+ 	struct tcp_ack_manage *ack_m = &priv->ack_m;
+ 	struct msg_buf *drop_msg = NULL;
+ 
+-	printk("%s \n",__func__);
++	pr_debug("%s \n",__func__);
+ 	atomic_set(&ack_m->enable, 0);
+ 
+ 	for (i = 0; i < TCP_ACK_NUM; i++) {
+@@ -391,7 +391,7 @@ int tcp_ack_handle(struct msg_buf *new_msgbuf,
+ 			ack_info->in_send_msg = NULL;
+ 			ack_info->drop_cnt = atomic_read(&ack_m->max_drop_cnt);
+ 		} else {
+-			printk("%s before abnormal ack: %d, %d\n",
++			pr_debug("%s before abnormal ack: %d, %d\n",
+ 			       __func__, ack->seq, ack_msg->seq);
+ 			drop_msg = new_msgbuf;
+ 			ret = 1;
+@@ -430,7 +430,7 @@ int tcp_ack_handle(struct msg_buf *new_msgbuf,
+ 					  (jiffies + msecs_to_jiffies(5)));
+ 		}
+ 	} else {
+-		printk("%s before ack: %d, %d\n",
++		pr_debug("%s before ack: %d, %d\n",
+ 		       __func__, ack->seq, ack_msg->seq);
+ 		drop_msg = new_msgbuf;
+ 		ret = 1;
+@@ -499,7 +499,7 @@ int tcp_ack_handle_new(struct msg_buf *new_msgbuf,
+ 		
+ 		//ret = 1;
+ 	}else {
+-		printk("%s before ack: %d, %d\n",
++		pr_debug("%s before ack: %d, %d\n",
+ 		       __func__, ack->seq, ack_msg->seq);
+ 		drop_msg = new_msgbuf;
+ 		ret = 1;
+@@ -587,7 +587,7 @@ int filter_send_tcp_ack(struct rwnx_hw *priv,
+ 			if ((win_scale!=0) && (win < (ack_m->ack_winsize * SIZE_KB)))
+ 			{	
+ 				drop = 2;
+-				printk("%d %d %d",win_scale,win,(ack_m->ack_winsize * SIZE_KB));
++				pr_debug("%d %d %d",win_scale,win,(ack_m->ack_winsize * SIZE_KB));
+ 			}
+ 			ret = tcp_ack_handle_new(msgbuf, ack_m, ack_info,
+ 						&ack_msg, drop);
+diff --git a/src/SDIO/driver_fw/driver/aic8800/aic8800_fdrv/aicwf_txrxif.c b/src/SDIO/driver_fw/driver/aic8800/aic8800_fdrv/aicwf_txrxif.c
+index 555a8de..61621c0 100644
+--- a/src/SDIO/driver_fw/driver/aic8800/aic8800_fdrv/aicwf_txrxif.c
++++ b/src/SDIO/driver_fw/driver/aic8800/aic8800_fdrv/aicwf_txrxif.c
+@@ -849,12 +849,12 @@ struct rx_buff *rxbuff_dequeue(struct rx_frame_queue *pq)
+     struct rx_buff *p = NULL;
+ 
+     if (pq->qcnt == 0) {
+-        printk("%s %d, rxq is empty\n", __func__, __LINE__);
++        pr_err("%s %d, rxq is empty\n", __func__, __LINE__);
+         return NULL;
+     }
+ 
+     if(list_empty(&pq->queuelist)) {
+-        printk("%s %d, rxq is empty\n", __func__, __LINE__);
++        pr_err("%s %d, rxq is empty\n", __func__, __LINE__);
+         return NULL;
+     } else {
+         p = list_first_entry(&pq->queuelist, struct rx_buff, queue);
+@@ -870,7 +870,7 @@ bool aicwf_rxbuff_enqueue(struct device *dev, struct rx_frame_queue *rxq, struct
+ //    struct rx_buff *p = NULL;
+ 
+     if ((rxq == NULL) || (pkt == NULL)) {
+-        printk("%s %d, rxq or pkt is NULL\n", __func__, __LINE__);
++        pr_err("%s %d, rxq or pkt is NULL\n", __func__, __LINE__);
+         return false;
+     }
+ 
+@@ -882,7 +882,7 @@ bool aicwf_rxbuff_enqueue(struct device *dev, struct rx_frame_queue *rxq, struct
+             return false;
+         }
+     } else {
+-        printk("%s %d, rxq or pkt is full\n", __func__, __LINE__);
++        pr_err("%s %d, rxq or pkt is full\n", __func__, __LINE__);
+         return false;
+     }
+ }
+diff --git a/src/SDIO/driver_fw/driver/aic8800/aic8800_fdrv/aicwf_txrxif.h b/src/SDIO/driver_fw/driver/aic8800/aic8800_fdrv/aicwf_txrxif.h
+index 0774c16..2837401 100644
+--- a/src/SDIO/driver_fw/driver/aic8800/aic8800_fdrv/aicwf_txrxif.h
++++ b/src/SDIO/driver_fw/driver/aic8800/aic8800_fdrv/aicwf_txrxif.h
+@@ -40,9 +40,9 @@
+ #define sdio_err(fmt, ...)          pr_err("sdio_err:<%s,%d>: " fmt, __func__, __LINE__, ##__VA_ARGS__)
+ #define usb_err(fmt, ...)           pr_err("usb_err:<%s,%d>: " fmt, __func__, __LINE__, ##__VA_ARGS__)
+ #if DBG_LEVEL >= DEBUG_DEBUG_LEVEL
+-#define txrx_dbg(fmt, ...)          printk("txrx: " fmt, ##__VA_ARGS__)
+-#define sdio_dbg(fmt, ...)          printk("aicsdio: " fmt, ##__VA_ARGS__)
+-#define usb_dbg(fmt, ...)           printk("aicusb: " fmt, ##__VA_ARGS__)
++#define txrx_dbg(fmt, ...)          pr_debug("txrx: " fmt, ##__VA_ARGS__)
++#define sdio_dbg(fmt, ...)          pr_debug("aicsdio: " fmt, ##__VA_ARGS__)
++#define usb_dbg(fmt, ...)           pr_debug("aicusb: " fmt, ##__VA_ARGS__)
+ #else
+ #define txrx_dbg(fmt, ...)
+ #define sdio_dbg(fmt, ...)
+diff --git a/src/SDIO/driver_fw/driver/aic8800/aic8800_fdrv/rwnx_cmds.c b/src/SDIO/driver_fw/driver/aic8800/aic8800_fdrv/rwnx_cmds.c
+index 36e2cb4..59d8d20 100644
+--- a/src/SDIO/driver_fw/driver/aic8800/aic8800_fdrv/rwnx_cmds.c
++++ b/src/SDIO/driver_fw/driver/aic8800/aic8800_fdrv/rwnx_cmds.c
+@@ -152,10 +152,10 @@ static int cmd_mgr_queue(struct rwnx_cmd_mgr *cmd_mgr, struct rwnx_cmd *cmd)
+ 			if(!empty) {
+ 				spin_unlock_bh(&cmd_mgr->lock);
+ 				if(in_softirq()) {
+-					printk("in_softirq:check cmdqueue empty\n");
++					pr_debug("in_softirq:check cmdqueue empty\n");
+ 					mdelay(10);
+ 				} else {
+-					printk("check cmdqueue empty\n");
++					pr_debug("check cmdqueue empty\n");
+ 					msleep(50);
+ 				}
+ 			}
+diff --git a/src/SDIO/driver_fw/driver/aic8800/aic8800_fdrv/rwnx_debugfs.c b/src/SDIO/driver_fw/driver/aic8800/aic8800_fdrv/rwnx_debugfs.c
+index 6f10fc2..6e065e5 100644
+--- a/src/SDIO/driver_fw/driver/aic8800/aic8800_fdrv/rwnx_debugfs.c
++++ b/src/SDIO/driver_fw/driver/aic8800/aic8800_fdrv/rwnx_debugfs.c
+@@ -802,7 +802,7 @@ static ssize_t rwnx_dbgfs_fw_log_read(struct file *file,
+ 	size_t nb_cpy;
+ 	char *log = fw_log_buffer;
+ 
+-	printk("%s, %d, %p, %p\n", __func__, priv->debugfs.fw_log.buf.size, priv->debugfs.fw_log.buf.start, priv->debugfs.fw_log.buf.dataend);
++	pr_debug("%s, %d, %p, %p\n", __func__, priv->debugfs.fw_log.buf.size, priv->debugfs.fw_log.buf.start, priv->debugfs.fw_log.buf.dataend);
+ 	//spin_lock_bh(&priv->debugfs.fw_log.lock);
+ 
+ 	if ((priv->debugfs.fw_log.buf.start + priv->debugfs.fw_log.buf.size) >= priv->debugfs.fw_log.buf.dataend) {
+@@ -820,7 +820,7 @@ static ssize_t rwnx_dbgfs_fw_log_read(struct file *file,
+ 	priv->debugfs.fw_log.buf.size -= nb_cpy;
+ 	//spin_unlock_bh(&priv->debugfs.fw_log.lock);
+ 
+-	printk("nb_cpy=%lu, not_cpy=%lu, start=%p, end=%p\n", (long unsigned int)nb_cpy, (long unsigned int)not_cpy, priv->debugfs.fw_log.buf.start, priv->debugfs.fw_log.buf.end);
++	pr_debug("nb_cpy=%lu, not_cpy=%lu, start=%p, end=%p\n", (long unsigned int)nb_cpy, (long unsigned int)not_cpy, priv->debugfs.fw_log.buf.start, priv->debugfs.fw_log.buf.end);
+ 	return nb_cpy;
+ }
+ 
+@@ -830,7 +830,7 @@ static ssize_t rwnx_dbgfs_fw_log_write(struct file *file,
+ {
+ 	//struct rwnx_hw *priv = file->private_data;
+ 
+-	printk("%s\n", __func__);
++	pr_debug("%s\n", __func__);
+ 	return count;
+ }
+ DEBUGFS_READ_WRITE_FILE_OPS(fw_log);
+@@ -1243,17 +1243,17 @@ static ssize_t rwnx_dbgfs_regdbg_write(struct file *file,
+     	buf[len] = '\0';
+ 
+ 	if (sscanf(buf, "%x %x %x" , &oper, &addr, &val ) > 0)
+-		printk("addr=%x, val=%x,oper=%d\n", addr, val, oper);
++		pr_info("addr=%x, val=%x,oper=%d\n", addr, val, oper);
+ 
+     	if(oper== 0) {
+ 		ret = rwnx_send_dbg_mem_read_req(priv, addr, &mem_read_cfm);
+-        	printk("[0x%x] = [0x%x]\n", mem_read_cfm.memaddr, mem_read_cfm.memdata);
++        	pr_info("[0x%x] = [0x%x]\n", mem_read_cfm.memaddr, mem_read_cfm.memdata);
+ 	} else if (oper == 1) {
+ 		ret = rwnx_send_dbg_mem_read_req(priv, addr, &mem_read_cfm);
+-		printk("before write : [0x%x] = [0x%x]\n", mem_read_cfm.memaddr, mem_read_cfm.memdata);
++		pr_info("before write : [0x%x] = [0x%x]\n", mem_read_cfm.memaddr, mem_read_cfm.memdata);
+ 		ret = rwnx_send_dbg_mem_block_write_req(priv, addr, 4, &val);
+ 		ret = rwnx_send_dbg_mem_read_req(priv, addr, &mem_read_cfm);
+-		printk("after write : [0x%x] = [0x%x]\n", mem_read_cfm.memaddr, mem_read_cfm.memdata);
++		pr_info("after write : [0x%x] = [0x%x]\n", mem_read_cfm.memaddr, mem_read_cfm.memdata);
+     	}
+ 
+ 	return count;
+@@ -1272,7 +1272,7 @@ static ssize_t rwnx_dbgfs_vendor_hwconfig_write(struct file *file,
+ 	u32_l hwconfig_id;
+ 	size_t len = min_t(size_t,count,sizeof(buf)-1);
+ 	int ret;
+-    printk("%s\n",__func__);
++    pr_debug("%s\n",__func__);
+ 	//choose the type of write info by struct
+ 	//struct mm_set_vendor_trx_param_req trx_param;
+ 
+@@ -1284,76 +1284,76 @@ static ssize_t rwnx_dbgfs_vendor_hwconfig_write(struct file *file,
+ 	ret = sscanf(buf, "%x %x %x %x %x %x %x %x %x %x %x %x %x %x %x",
+                             &hwconfig_id, &addr[0], &addr[1], &addr[2], &addr[3], &addr[4], &addr[5], &addr[6], &addr[7], &addr[8], &addr[9], &addr[10], &addr[11], &addr[12], &addr[13]);
+ 	if(ret > 15) {
+-		printk("param error > 15\n");
++		pr_err("param error > 15\n");
+ 	} else {
+ 		switch(hwconfig_id)
+ 		    {
+ 		    case 0:
+ 			if(ret != 5) {
+-			    printk("param error  != 5\n");
++			    pr_err("param error  != 5\n");
+ 			    break;}
+ 			ret = rwnx_send_vendor_hwconfig_req(priv, hwconfig_id, addr, NULL);
+-			printk("ACS_TXOP_REQ bk:0x%x be:0x%x vi:0x%x vo:0x%x\n",addr[0],  addr[1], addr[2], addr[3]);
++			pr_info("ACS_TXOP_REQ bk:0x%x be:0x%x vi:0x%x vo:0x%x\n",addr[0],  addr[1], addr[2], addr[3]);
+ 			break;
+ 		    case 1:
+ 			if(ret != 15) {
+-			    printk("param error  != 15\n");
++			    pr_err("param error  != 15\n");
+ 			    break;}
+ 			addr[12] = ~addr[12] + 1;
+ 			ret = rwnx_send_vendor_hwconfig_req(priv, hwconfig_id, addr, NULL);
+-			printk("CHANNEL_ACCESS_REQ edca:%x,%x,%x,%x, vif:%x, retry_cnt:%x, rts:%x, long_nav:%x, cfe:%x, rc_retry_cnt:%x:%x:%x ccademod_th %x, remove_1m2m %x\n",
++			pr_info("CHANNEL_ACCESS_REQ edca:%x,%x,%x,%x, vif:%x, retry_cnt:%x, rts:%x, long_nav:%x, cfe:%x, rc_retry_cnt:%x:%x:%x ccademod_th %x, remove_1m2m %x\n",
+                                 addr[0],  addr[1], addr[2], addr[3], addr[4], addr[5], addr[6], addr[7], addr[8], addr[9], addr[10], addr[11], addr[12], addr[13]);
+ 			break;
+ 		    case 2:
+ 			if(ret != 7) {
+-		            printk("param error  != 7\n");
++		            pr_err("param error  != 7\n");
+ 			    break;}
+ 			ret = rwnx_send_vendor_hwconfig_req(priv, hwconfig_id, addr, NULL);
+-			printk("MAC_TIMESCALE_REQ sifsA:%x,sifsB:%x,slot:%x,ofdm_delay:%x,long_delay:%x,short_delay:%x\n",
++			pr_info("MAC_TIMESCALE_REQ sifsA:%x,sifsB:%x,slot:%x,ofdm_delay:%x,long_delay:%x,short_delay:%x\n",
+                                 addr[0],  addr[1], addr[2], addr[3], addr[4], addr[5]);
+ 			break;
+ 		    case 3:
+                         if(ret != 6) {
+-		            printk("param error  != 6\n");
++		            pr_err("param error  != 6\n");
+ 			    break;}
+ 			addr[1] = ~addr[1] + 1;
+ 			addr[2] = ~addr[2] + 1;
+ 			addr[3] = ~addr[3] + 1;
+ 			addr[4] = ~addr[4] + 1;
+ 			ret = rwnx_send_vendor_hwconfig_req(priv, hwconfig_id, addr, NULL);
+-			printk("CCA_THRESHOLD_REQ auto_cca:%d, cca20p_rise:%d cca20s_rise:%d cca20p_fail:%d cca20s_fail:%d\n",
++			pr_info("CCA_THRESHOLD_REQ auto_cca:%d, cca20p_rise:%d cca20s_rise:%d cca20p_fail:%d cca20s_fail:%d\n",
+                                 addr[0],  addr[1], addr[2], addr[3], addr[4]);
+ 			break;
+             case 4: // BWMODE_REQ
+                 if (ret != 2) {
+-                    printk("param error != 2\n");
++                    pr_err("param error != 2\n");
+                 } else {
+                     ret = rwnx_send_vendor_hwconfig_req(priv, hwconfig_id, addr, NULL);
+-                    printk("BWMODE_REQ md=%d\n", addr[0]);
++                    pr_info("BWMODE_REQ md=%d\n", addr[0]);
+                 }
+             break;
+             case 5: // CHIP_TEMP_GET_REQ
+                 if (ret != 1) {
+-                    printk("param error != 1\n");
++                    pr_err("param error != 1\n");
+                 } else {
+                     ret = rwnx_send_vendor_hwconfig_req(priv, hwconfig_id, addr, addr_out);
+-                    printk("CHIP_TEMP_GET_REQ degree=%d\n", addr_out[0]);
++                    pr_info("CHIP_TEMP_GET_REQ degree=%d\n", addr_out[0]);
+                 }
+             break;
+ 			case 6://AP_PS_LEVEL_SET_REQ
+ 				if (ret != 2) {
+-					printk("param error != 2\n");
++					pr_err("param error != 2\n");
+ 				} else {
+ 					ret = rwnx_send_vendor_hwconfig_req(priv, hwconfig_id, addr, NULL);
+-					printk("AP_PS_LEVEL_SET_REQ lvl=%d\n", addr[0]);
++					pr_info("AP_PS_LEVEL_SET_REQ lvl=%d\n", addr[0]);
+ 				}
+ 			break;
+             default:
+-			printk("param error\n");
++			pr_err("param error\n");
+ 			break;
+ 		}
+ 		if(ret) {
+-		    printk("rwnx_send_vendor_hwconfig_req fail: %x\n", ret);
++		    pr_err("rwnx_send_vendor_hwconfig_req fail: %x\n", ret);
+ 		}
+ 	}
+ 
+@@ -1373,7 +1373,7 @@ static ssize_t rwnx_dbgfs_vendor_swconfig_write(struct file *file,
+     u32_l swconfig_id;
+     size_t len = min_t(size_t, count, sizeof(buf) - 1);
+     int ret;
+-    printk("%s\n", __func__);
++    pr_debug("%s\n", __func__);
+ 
+     if (copy_from_user(buf, user_buf, len)) {
+         return -EFAULT;
+@@ -1382,74 +1382,74 @@ static ssize_t rwnx_dbgfs_vendor_swconfig_write(struct file *file,
+     buf[len] = '\0';
+     ret = sscanf(buf, "%x %x %x", &swconfig_id, &addr[0], &addr[1]);
+     if (ret > 3) {
+-        printk("param error > 3\n");
++        pr_err("param error > 3\n");
+     } else {
+         switch (swconfig_id)
+         {
+             case 0: // BCN_CFG_REQ
+                 if (ret != 2) {
+-                    printk("param error != 2\n");
++                    pr_err("param error != 2\n");
+                 } else {
+                     ret = rwnx_send_vendor_swconfig_req(priv, swconfig_id, addr, addr_out);
+-                    printk("BCN_CFG_REQ set_en=%d, get_en=%d\n", addr[0], addr_out[0]);
++                    pr_info("BCN_CFG_REQ set_en=%d, get_en=%d\n", addr[0], addr_out[0]);
+                 }
+             break;
+ 
+             case 1: // TEMP_COMP_SET_REQ
+                 if (ret != 3) {
+-                    printk("param error != 3\n");
++                    pr_err("param error != 3\n");
+                 } else {
+                     ret = rwnx_send_vendor_swconfig_req(priv, swconfig_id, addr, addr_out);
+-                    printk("TEMP_COMP_SET_REQ set_en=%d, tmr=%dms, get_st=%d\n",
++                    pr_info("TEMP_COMP_SET_REQ set_en=%d, tmr=%dms, get_st=%d\n",
+                         addr[0], addr[1], addr_out[0]);
+                 }
+             break;
+ 
+             case 2: // TEMP_COMP_GET_REQ
+                 if (ret != 1) {
+-                    printk("param error != 1\n");
++                    pr_err("param error != 1\n");
+                 } else {
+                     ret = rwnx_send_vendor_swconfig_req(priv, swconfig_id, addr, addr_out);
+-                    printk("TEMP_COMP_GET_REQ get_st=%d, degree=%d\n", addr_out[0], addr_out[1]);
++                    pr_info("TEMP_COMP_GET_REQ get_st=%d, degree=%d\n", addr_out[0], addr_out[1]);
+                 }
+             break;
+ 
+             case 3: // EXT_FLAGS_SET_REQ
+                 if (ret != 2) {
+-                    printk("param error != 2\n");
++                    pr_err("param error != 2\n");
+                 } else {
+                     ret = rwnx_send_vendor_swconfig_req(priv, swconfig_id, addr, addr_out);
+-                    printk("EXT_FLAGS_SET_REQ set ext_flags=0x%x, get ext_flags=0x%x\n",
++                    pr_info("EXT_FLAGS_SET_REQ set ext_flags=0x%x, get ext_flags=0x%x\n",
+                         addr[0], addr_out[0]);
+                 }
+             break;
+ 
+             case 4: // EXT_FLAGS_GET_REQ
+                 if (ret != 1) {
+-                    printk("param error != 1\n");
++                    pr_err("param error != 1\n");
+                 } else {
+                     ret = rwnx_send_vendor_swconfig_req(priv, swconfig_id, addr, addr_out);
+-                    printk("EXT_FLAGS_GET_REQ get ext_flags=0x%x\n", addr_out[0]);
++                    pr_info("EXT_FLAGS_GET_REQ get ext_flags=0x%x\n", addr_out[0]);
+                 }
+             break;
+ 
+             case 5: // EXT_FLAGS_MASK_SET_REQ
+                 if (ret != 3) {
+-                    printk("param error != 3\n");
++                    pr_err("param error != 3\n");
+                 } else {
+                     ret = rwnx_send_vendor_swconfig_req(priv, swconfig_id, addr, addr_out);
+-                    printk("EXT_FLAGS_MASK_SET_REQ set ext_flags mask=0x%x, val=0x%x, get ext_flags=0x%x\n",
++                    pr_info("EXT_FLAGS_MASK_SET_REQ set ext_flags mask=0x%x, val=0x%x, get ext_flags=0x%x\n",
+                         addr[0], addr[1], addr_out[0]);
+                 }
+             break;
+ 
+             default:
+-                printk("param error\n");
++                pr_err("param error\n");
+                 break;
+         }
+ 
+         if (ret) {
+-            printk("rwnx_send_vendor_swconfig_req fail: %x\n", ret);
++            pr_err("rwnx_send_vendor_swconfig_req fail: %x\n", ret);
+         }
+     }
+ 
+@@ -1677,7 +1677,7 @@ static ssize_t rwnx_dbgfs_agg_disable_write(struct file *file,
+     int agg_disable, agg_disable_rx, sta_idx;
+     size_t len = min_t(size_t, count, sizeof(buf) - 1);
+     int ret;
+-    printk("%s\n", __func__);
++    pr_debug("%s\n", __func__);
+ 
+     if (copy_from_user(buf, user_buf, len)) {
+         return -EFAULT;
+@@ -1686,15 +1686,15 @@ static ssize_t rwnx_dbgfs_agg_disable_write(struct file *file,
+     buf[len] = '\0';
+     ret = sscanf(buf, "%d %d %d", &agg_disable, &agg_disable_rx, &sta_idx);
+     if ((ret > 3) || (ret < 2)) {
+-        printk("param error: cnt=%d\n", ret);
++        pr_err("param error: cnt=%d\n", ret);
+     } else {
+         if (ret < 3) {
+             sta_idx = RWNX_INVALID_STA;
+         }
+-        printk("disable_agg: T=%d, R=%d, staidx=%d\n", agg_disable, agg_disable_rx, sta_idx);
++        pr_info("disable_agg: T=%d, R=%d, staidx=%d\n", agg_disable, agg_disable_rx, sta_idx);
+         ret = rwnx_send_disable_agg_req(priv, (u8_l)agg_disable, (u8_l)agg_disable_rx, (u8_l)sta_idx);
+         if (ret) {
+-            printk("rwnx_send_disable_agg_req fail: %d\n", ret);
++            pr_err("rwnx_send_disable_agg_req fail: %d\n", ret);
+         }
+     }
+ 
+@@ -1714,7 +1714,7 @@ static ssize_t rwnx_dbgfs_set_roc_write(struct file *file,
+     size_t len = min_t(size_t, count, sizeof(buf) - 1);
+     int ret;
+     int if_type = NL80211_IFTYPE_STATION;
+-    printk("%s\n", __func__);
++    pr_debug("%s\n", __func__);
+ 
+     if (copy_from_user(buf, user_buf, len)) {
+         return -EFAULT;
+@@ -1729,7 +1729,7 @@ static ssize_t rwnx_dbgfs_set_roc_write(struct file *file,
+         }
+     }
+     if ((ret > 3) || (ret < 1)) {
+-        printk("param error: cnt=%d\n", ret);
++        pr_err("param error: cnt=%d\n", ret);
+     } else if (vif) {
+         struct ieee80211_channel chan_entry = {0,};
+         struct ieee80211_channel *chan = &chan_entry;
+@@ -1740,7 +1740,7 @@ static ssize_t rwnx_dbgfs_set_roc_write(struct file *file,
+                 chan_freq = 2412;
+             }
+         }
+-        printk("set_roc: start=%d, freq=%d\n", roc_start, chan_freq);
++        pr_info("set_roc: start=%d, freq=%d\n", roc_start, chan_freq);
+         if (roc_start) {
+             if (chan_freq <= 2484) {
+                 chan->band = NL80211_BAND_2GHZ;
+@@ -1751,14 +1751,14 @@ static ssize_t rwnx_dbgfs_set_roc_write(struct file *file,
+             chan->max_power = 18;
+             ret = rwnx_send_roc(priv, vif, chan, duration, &roc_cfm);
+             if (ret) {
+-                printk("rwnx_send_roc fail: %d\n", ret);
++                pr_err("rwnx_send_roc fail: %d\n", ret);
+             } else {
+-                printk("roc_cfm: opcode=%x, st=%d, idx=%d\n", roc_cfm.op_code, roc_cfm.status, roc_cfm.chan_ctxt_index);
++                pr_info("roc_cfm: opcode=%x, st=%d, idx=%d\n", roc_cfm.op_code, roc_cfm.status, roc_cfm.chan_ctxt_index);
+             }
+         } else {
+             ret = rwnx_send_cancel_roc(priv);
+             if (ret) {
+-                printk("rwnx_send_cancel_roc fail: %d\n", ret);
++                pr_err("rwnx_send_cancel_roc fail: %d\n", ret);
+             }
+         }
+     }
+@@ -2005,7 +2005,7 @@ static void idx_to_rate_cfg1(unsigned int formatmod,
+             break;
+         }
+         default:
+-            printk("Don't have the formatmod");
++            pr_err("Don't have the formatmod");
+     }
+ }
+ 
+@@ -2183,10 +2183,10 @@ static ssize_t rwnx_dbgfs_rc_fixed_rate_idx_write(struct file *file,
+     buf[len] = '\0';
+     //sscanf(buf, "%i\n", &fixed_rate_idx);
+ 	sscanf(buf, "%u %u %u %u %u",&formatmod, &mcs, &nss, &bwTx, &gi);
+-	printk("%u %u %u %u %u\n",formatmod, mcs, nss, bwTx, gi);
++	pr_info("%u %u %u %u %u\n",formatmod, mcs, nss, bwTx, gi);
+ 
+     if((formatmod > 6) || (mcs > 11) || (nss > 8) || (bwTx > 6) || (gi > 3)){
+-        printk("error parameter");
++        pr_err("error parameter");
+         return len;
+     }
+ 
+@@ -2202,7 +2202,7 @@ static ssize_t rwnx_dbgfs_rc_fixed_rate_idx_write(struct file *file,
+         idx_to_rate_cfg1(formatmod, mcs, nss, bwTx, gi, &rate_config, NULL);
+     }
+ 
+-	printk("formatModTx=%u mcsIndexTx=%u bwTx=%u giAndPreTypeTx=%u\n",r_cfg->formatModTx,r_cfg->mcsIndexTx,r_cfg->bwTx,r_cfg->giAndPreTypeTx);
++	pr_info("formatModTx=%u mcsIndexTx=%u bwTx=%u giAndPreTypeTx=%u\n",r_cfg->formatModTx,r_cfg->mcsIndexTx,r_cfg->bwTx,r_cfg->giAndPreTypeTx);
+ 	// Forward the request to the LMAC
+     if ((error = rwnx_send_me_rc_set_rate(priv, sta->sta_idx,
+                                           (u16)rate_config.value)) != 0)
+@@ -2210,7 +2210,7 @@ static ssize_t rwnx_dbgfs_rc_fixed_rate_idx_write(struct file *file,
+         return error;
+     }
+ 
+-	printk("send success \n");
++	pr_info("send success \n");
+     priv->debugfs.rc_config[sta->sta_idx] = (int)rate_config.value;
+     return len;
+ 
+diff --git a/src/SDIO/driver_fw/driver/aic8800/aic8800_fdrv/rwnx_main.c b/src/SDIO/driver_fw/driver/aic8800/aic8800_fdrv/rwnx_main.c
+index 5b2a766..dac0788 100644
+--- a/src/SDIO/driver_fw/driver/aic8800/aic8800_fdrv/rwnx_main.c
++++ b/src/SDIO/driver_fw/driver/aic8800/aic8800_fdrv/rwnx_main.c
+@@ -767,7 +767,7 @@ static void rwnx_csa_finish(struct work_struct *ws)
+ 
+ 	buf = kmalloc(csa->bcn.len, GFP_KERNEL);
+ 	if (!buf) {
+-		printk ("%s buf fail\n", __func__);
++		pr_err("%s buf fail\n", __func__);
+ 		return;
+ 	}
+ 	pos = buf;
+@@ -1152,7 +1152,7 @@ static int rwnx_open(struct net_device *dev)
+ 		 *     p2p value not used in FMAC configuration, iftype is sufficient */
+ 		error = rwnx_send_add_if (rwnx_hw, rwnx_vif->wdev.address, RWNX_VIF_TYPE(rwnx_vif), false, &add_if_cfm);
+ 		if (error) {
+-			printk("add if fail\n");
++			pr_err("add if fail\n");
+ 			return error;
+ 		}
+ 
+@@ -1278,13 +1278,13 @@ static int rwnx_close(struct net_device *dev)
+ 		ret = rwnx_send_scanu_cancel_req(rwnx_hw, NULL);
+ 		mdelay(35);//make sure firmware take affect
+ 		if (ret) {
+-			printk("scanu_cancel fail\n");
++			pr_err("scanu_cancel fail\n");
+ 			return ret;
+ 		}
+ 	}
+ 
+ 	if (rwnx_hw->roc_elem && (rwnx_hw->roc_elem->wdev == &rwnx_vif->wdev)) {
+-		printk(KERN_CRIT "%s clear roc\n", __func__);
++		pr_debug("%s clear roc\n", __func__);
+ 		/* Initialize RoC element pointer to NULL, indicate that RoC can be started */
+ 		kfree(rwnx_hw->roc_elem);
+ 		rwnx_hw->roc_elem = NULL;
+@@ -1417,7 +1417,7 @@ static int rwnx_do_ioctl(struct net_device *net, struct ifreq *req, void __user
+ 	///TODO: add ioctl command handler later
+ 	switch (cmd) {
+ 	case IOCTL_HOSTAPD:
+-		printk("IOCTL_HOSTAPD\n");
++		pr_debug("IOCTL_HOSTAPD\n");
+ 		break;
+ 	case IOCTL_WPAS:
+ 		AICWFDBG(LOGINFO, "IOCTL_WPAS\n");
+@@ -1832,7 +1832,7 @@ static struct wireless_dev *rwnx_virtual_interface_add(struct rwnx_hw *rwnx_hw,
+ 	int vif_idx = -1;
+ 	int i;
+ 
+-	printk("rwnx_virtual_interface_add: %d, %s\n", type, name);
++	pr_debug("rwnx_virtual_interface_add: %d, %s\n", type, name);
+ 
+ 	if (type == NL80211_IFTYPE_AP_VLAN) {
+ 		min_idx = NX_VIRT_DEV_MAX;
+@@ -1850,20 +1850,20 @@ static struct wireless_dev *rwnx_virtual_interface_add(struct rwnx_hw *rwnx_hw,
+ 	}
+ 
+ 	if (vif_idx < 0) {
+-		printk("virtual_interface_add %s fail\n", name);
++		pr_err("virtual_interface_add %s fail\n", name);
+ 		return NULL;
+ 	}
+ 
+ 	vif = kzalloc(sizeof(struct rwnx_vif), GFP_KERNEL);
+ 	if (unlikely(!vif)) {
+-		printk("Could not allocate wireless device\n");
++		pr_err("Could not allocate wireless device\n");
+ 		return NULL;
+ 	}
+ 	wdev = &vif->wdev;
+ 	wdev->wiphy = rwnx_hw->wiphy;
+ 	wdev->iftype = type;
+ 
+-	printk("rwnx_virtual_interface_add, ifname=%s, wdev=%p, vif_idx=%d\n", name, wdev, vif_idx);
++	pr_debug("rwnx_virtual_interface_add, ifname=%s, wdev=%p, vif_idx=%d\n", name, wdev, vif_idx);
+ 
+ 	#ifndef CONFIG_USE_P2P0
+ 	vif->is_p2p_vif = 1;
+@@ -1899,7 +1899,7 @@ static struct wireless_dev *rwnx_virtual_interface_add(struct rwnx_hw *rwnx_hw,
+ 	memcpy(vif->wdev.address, rwnx_hw->wiphy->perm_addr, ETH_ALEN);
+ 	vif->wdev.address[0] |= 0x02;
+ 	vif->wdev.address[0] ^= (vif_idx << 2);
+-	printk("p2p dev addr=%x %x %x %x %x %x\n", vif->wdev.address[0], vif->wdev.address[1], \
++	pr_debug("p2p dev addr=%x %x %x %x %x %x\n", vif->wdev.address[0], vif->wdev.address[1], \
+ 		vif->wdev.address[2], vif->wdev.address[3], vif->wdev.address[4], vif->wdev.address[5]);
+ 
+ 	return wdev;
+@@ -2049,7 +2049,7 @@ static int rwnx_cfg80211_change_iface(struct wiphy *wiphy,
+ 	int ret;
+ 
+ 	RWNX_DBG(RWNX_FN_ENTRY_STR);
+-	printk("change_if: %d to %d, %d, %d", vif->wdev.iftype, type, NL80211_IFTYPE_P2P_CLIENT, NL80211_IFTYPE_STATION);
++	pr_debug("change_if: %d to %d, %d, %d", vif->wdev.iftype, type, NL80211_IFTYPE_P2P_CLIENT, NL80211_IFTYPE_STATION);
+ 
+ #ifndef CONFIG_RWNX_MON_DATA
+ 	if ((type == NL80211_IFTYPE_MONITOR) &&
+@@ -2135,22 +2135,22 @@ static int rwnx_cfg80211_change_iface(struct wiphy *wiphy,
+ 	    }
+ 	    ret = rwnx_send_remove_if(vif->rwnx_hw, vif->vif_index, false);
+ 	    if (ret) {
+-		printk("remove_if fail\n");
++		pr_err("remove_if fail\n");
+ 		return ret;
+ 	    }
+ 	    vif->rwnx_hw->vif_table[vif->vif_index] = NULL;
+-	    printk("change_if from %d \n", vif->vif_index);
++	    pr_debug("change_if from %d \n", vif->vif_index);
+ 	    ret = rwnx_send_add_if(vif->rwnx_hw, vif->wdev.address, RWNX_VIF_TYPE(vif), p2p, &add_if_cfm);
+ 	    if (ret) {
+-		printk("add if fail\n");
++		pr_err("add if fail\n");
+ 		return ret;
+ 	    }
+ 	    if (add_if_cfm.status != 0) {
+-		printk("add if status fail\n");
++		pr_err("add if status fail\n");
+ 		return -EIO;
+ 	    }
+ 
+-	    printk("change_if to %d \n", add_if_cfm.inst_nbr);
++	    pr_debug("change_if to %d \n", add_if_cfm.inst_nbr);
+ 	    /* Save the index retrieved from LMAC */
+ 	    spin_lock_bh(&vif->rwnx_hw->cb_lock);
+ 	    vif->vif_index = add_if_cfm.inst_nbr;
+@@ -2178,7 +2178,7 @@ static int rwnx_cfgp2p_start_p2p_device(struct wiphy *wiphy, struct wireless_dev
+ 	int ret = 0;
+ 
+ 	//do nothing
+-	printk("P2P interface started\n");
++	pr_debug("P2P interface started\n");
+ 
+ 	return ret;
+ }
+@@ -2203,7 +2203,7 @@ static void rwnx_cfgp2p_stop_p2p_device(struct wiphy *wiphy, struct wireless_dev
+ 		rwnx_hw->scan_request = NULL;
+ 		ret = rwnx_send_scanu_cancel_req(rwnx_hw, NULL);
+ 		if (ret)
+-			printk("scanu_cancel fail\n");
++			pr_err("scanu_cancel fail\n");
+ 	}
+ 
+ 	if (rwnx_vif == rwnx_hw->p2p_dev_vif) {
+@@ -2229,7 +2229,7 @@ static void rwnx_cfgp2p_stop_p2p_device(struct wiphy *wiphy, struct wireless_dev
+ 
+ 	}
+ 
+-	printk("Exit. P2P interface stopped\n");
++	pr_debug("Exit. P2P interface stopped\n");
+ 
+ 	return;
+ }
+@@ -2255,12 +2255,12 @@ static int rwnx_cfg80211_scan(struct wiphy *wiphy,
+ 	}
+ 
+ 	if((int)atomic_read(&rwnx_vif->drv_conn_state) == (int)RWNX_DRV_STATUS_CONNECTING){
+-		AICWFDBG(LOGERROR, "%s wifi is connecting, return it\r\n", __func__);
++		AICWFDBG(LOGINFO, "%s wifi is connecting, return it\r\n", __func__);
+ 		return -EBUSY;
+ 	}
+ 
+ 	if (scanning) {
+-		AICWFDBG(LOGERROR, "%s is scanning, abort\n", __func__);
++		AICWFDBG(LOGINFO, "%s is scanning, abort\n", __func__);
+         #if 0
+ 		error =  rwnx_send_scanu_cancel_req(rwnx_hw, NULL);
+ 		if (error)
+@@ -2273,7 +2273,7 @@ static int rwnx_cfg80211_scan(struct wiphy *wiphy,
+ 	if ((RWNX_VIF_TYPE(rwnx_vif) == NL80211_IFTYPE_STATION ||
+ 		RWNX_VIF_TYPE(rwnx_vif) == NL80211_IFTYPE_P2P_CLIENT) &&
+ 		rwnx_vif->sta.external_auth) {
+-		AICWFDBG(LOGERROR, "scan about: external auth\r\n");
++		AICWFDBG(LOGINFO, "scan about: external auth\r\n");
+ 		return -EBUSY;
+ 	}
+ 
+@@ -2543,7 +2543,7 @@ static int rwnx_cfg80211_connect(struct wiphy *wiphy, struct net_device *dev,
+ 
+ 	if((int)atomic_read(&rwnx_vif->drv_conn_state) == (int)RWNX_DRV_STATUS_DISCONNECTING||
+ 		(int)atomic_read(&rwnx_vif->drv_conn_state) == (int)RWNX_DRV_STATUS_CONNECTING) {
+-		AICWFDBG(LOGERROR, "%s driver is disconnecting or connecting ,return it \r\n", __func__);
++		AICWFDBG(LOGINFO, "%s driver is disconnecting or connecting ,return it \r\n", __func__);
+ 		return 0;
+ 	}
+ #endif
+@@ -2567,15 +2567,15 @@ static int rwnx_cfg80211_connect(struct wiphy *wiphy, struct net_device *dev,
+                             else
+                             sme->auth_type = NL80211_AUTHTYPE_SHARED_KEY;
+             }
+-            printk("auto: use sme->auth_type = %d\r\n", sme->auth_type);
++            pr_debug("auto: use sme->auth_type = %d\r\n", sme->auth_type);
+             } else {
+                     if (rwnx_vif->wep_enabled && rwnx_vif->wep_auth_err && (sme->auth_type == rwnx_vif->last_auth_type)) {
+                             if(sme->auth_type == NL80211_AUTHTYPE_SHARED_KEY) {
+                                     sme->auth_type = NL80211_AUTHTYPE_OPEN_SYSTEM;
+-                                    printk("start connect, auth_type changed, shared --> open\n");
++                                    pr_debug("start connect, auth_type changed, shared --> open\n");
+                             } else if(sme->auth_type == NL80211_AUTHTYPE_OPEN_SYSTEM) {
+                                     sme->auth_type = NL80211_AUTHTYPE_SHARED_KEY;
+-                                    printk("start connect, auth_type changed, open --> shared\n");
++                                    pr_debug("start connect, auth_type changed, open --> shared\n");
+                             }
+                     }
+             }
+@@ -2665,7 +2665,7 @@ static int rwnx_cfg80211_disconnect(struct wiphy *wiphy, struct net_device *dev,
+ 	}
+ 
+ 	if(atomic_read(&rwnx_vif->drv_conn_state) == RWNX_DRV_STATUS_DISCONNECTING) {
+-		AICWFDBG(LOGERROR, "%s wifi is disconnecting, return it:%d \r\n",
++		AICWFDBG(LOGINFO, "%s wifi is disconnecting, return it:%d \r\n",
+ 				__func__, reason_code);
+ 		return -EBUSY;
+ 	}
+@@ -3011,7 +3011,7 @@ static int rwnx_cfg80211_del_station_compat(struct wiphy *wiphy,
+     if (params)
+         mac = params->mac;
+ #endif
+-    printk("%s: %pM\n", __func__, mac);
++    pr_debug("%s: %pM\n", __func__, mac);
+ 
+ 	do {
+ 		spin_lock_bh(&rwnx_hw->cb_lock);
+@@ -3069,11 +3069,11 @@ static int rwnx_cfg80211_del_station_compat(struct wiphy *wiphy,
+ 			}
+ 			else if ((rwnx_vif->wdev.iftype == NL80211_IFTYPE_AP) || (rwnx_vif->wdev.iftype == NL80211_IFTYPE_P2P_GO)){
+ 				macaddr = cur->mac_addr;
+-				printk("deinit:macaddr:%x,%x,%x,%x,%x,%x\r\n", macaddr[0],macaddr[1],macaddr[2], \
++				pr_debug("deinit:macaddr:%x,%x,%x,%x,%x,%x\r\n", macaddr[0],macaddr[1],macaddr[2], \
+ 									   macaddr[3],macaddr[4],macaddr[5]);
+ 				list_for_each_entry_safe(reord_info, reord_tmp,
+ 					&rx_priv->stas_reord_list, list) {
+-					printk("reord_mac:%x,%x,%x,%x,%x,%x\r\n", reord_info->mac_addr[0],reord_info->mac_addr[1],reord_info->mac_addr[2], \
++					pr_debug("reord_mac:%x,%x,%x,%x,%x,%x\r\n", reord_info->mac_addr[0],reord_info->mac_addr[1],reord_info->mac_addr[2], \
+ 										   reord_info->mac_addr[3],reord_info->mac_addr[4],reord_info->mac_addr[5]);
+ 					if (!memcmp(reord_info->mac_addr, macaddr, 6)) {
+ 						reord_deinit_sta(rx_priv, reord_info);
+@@ -3142,7 +3142,7 @@ void apm_staloss_work_process(struct work_struct *work)
+         }
+     }
+ 
+-    printk("apm vif idx=%d, found=%d, mac addr=%pM\n", rwnx_hw->apm_vif_idx, found, mac);
++    pr_debug("apm vif idx=%d, found=%d, mac addr=%pM\n", rwnx_hw->apm_vif_idx, found, mac);
+     if (!found || !rwnx_vif || (RWNX_VIF_TYPE(rwnx_vif) != NL80211_IFTYPE_AP && RWNX_VIF_TYPE(rwnx_vif) != NL80211_IFTYPE_P2P_GO))
+     {
+         return;
+@@ -3188,11 +3188,11 @@ void apm_staloss_work_process(struct work_struct *work)
+ 			BUG();//should be other function
+ 		} else if ((rwnx_vif->wdev.iftype == NL80211_IFTYPE_AP) || (rwnx_vif->wdev.iftype == NL80211_IFTYPE_P2P_GO)) {
+ 			macaddr = cur->mac_addr;
+-			printk("deinit:macaddr:%x,%x,%x,%x,%x,%x\r\n", macaddr[0], macaddr[1], macaddr[2], \
++			pr_debug("deinit:macaddr:%x,%x,%x,%x,%x,%x\r\n", macaddr[0], macaddr[1], macaddr[2], \
+ 								   macaddr[3], macaddr[4], macaddr[5]);
+ 			list_for_each_entry_safe(reord_info, reord_tmp,
+ 				&rx_priv->stas_reord_list, list) {
+-				printk("reord_mac:%x,%x,%x,%x,%x,%x\r\n", reord_info->mac_addr[0], reord_info->mac_addr[1], reord_info->mac_addr[2], \
++				pr_debug("reord_mac:%x,%x,%x,%x,%x,%x\r\n", reord_info->mac_addr[0], reord_info->mac_addr[1], reord_info->mac_addr[2], \
+ 									   reord_info->mac_addr[3], reord_info->mac_addr[4], reord_info->mac_addr[5]);
+ 				if (!memcmp(reord_info->mac_addr, macaddr, 6)) {
+ 					reord_deinit_sta(rx_priv, reord_info);
+@@ -3217,7 +3217,7 @@ void apm_staloss_work_process(struct work_struct *work)
+ 		rwnx_dbgfs_unregister_rc_stat(rwnx_hw, cur);
+ #endif
+ 	}else {
+-		printk("sta not found: %pM\n", mac);
++		pr_err("sta not found: %pM\n", mac);
+ 		return;
+ 	}
+ 
+@@ -3245,7 +3245,7 @@ void apm_probe_sta_work_process(struct work_struct *work)
+        }
+ 	   spin_unlock_bh(&rwnx_vif->rwnx_hw->cb_lock);
+ 
+-       printk("sta %pM found = %d\n", mac, found);
++       pr_debug("sta %pM found = %d\n", mac, found);
+ #if LINUX_VERSION_CODE >= KERNEL_VERSION(7, 3, 0)
+        /*
+         * 7.3 added a link_id between the cookie and the acked flag, naming
+@@ -3992,12 +3992,12 @@ rwnx_cfg80211_remain_on_channel_(struct wiphy *wiphy, struct wireless_dev *wdev,
+ 	if (rwnx_hw->roc_elem) {
+ 		msleep(2);
+ 		if (rwnx_hw->roc_elem) {
+-			printk("remain_on_channel fail\n");
++			pr_err("remain_on_channel fail\n");
+ 			return -EBUSY;
+ 		}
+ 	}
+ 
+-	printk("remain:%d,%d,%d\n", rwnx_vif->vif_index, rwnx_vif->is_p2p_vif, rwnx_hw->is_p2p_alive);
++	pr_debug("remain:%d,%d,%d\n", rwnx_vif->vif_index, rwnx_vif->is_p2p_vif, rwnx_hw->is_p2p_alive);
+ #ifdef CONFIG_USE_P2P0
+ 	if (rwnx_vif->is_p2p_vif) {
+ #else
+@@ -4329,7 +4329,7 @@ static int rwnx_cfg80211_mgmt_tx(struct wiphy *wiphy, struct wireless_dev *wdev,
+ 
+ 	/* Otherwise ROC is needed */
+ 	if (!channel) {
+-		printk("mgmt_tx fail since channel\n");
++		pr_err("mgmt_tx fail since channel\n");
+ 		return -EINVAL;
+ 	}
+ 
+@@ -4341,20 +4341,20 @@ static int rwnx_cfg80211_mgmt_tx(struct wiphy *wiphy, struct wireless_dev *wdev,
+ 		/* Check if RoC channel is the same than the required one */
+ 		if ((rwnx_hw->roc_elem->chan->center_freq != channel->center_freq)
+ 			|| (rwnx_vif->vif_index != rwnx_roc_vif->vif_index)) {
+-			printk("mgmt rx chan invalid: %d, %d", rwnx_hw->roc_elem->chan->center_freq, channel->center_freq);
++			pr_err("mgmt rx chan invalid: %d, %d", rwnx_hw->roc_elem->chan->center_freq, channel->center_freq);
+ 			return -EINVAL;
+ 		}
+ 	} else {
+ 		u64 cookie;
+ 		int error;
+ 
+-		printk("mgmt rx remain on chan\n");
++		pr_debug("mgmt rx remain on chan\n");
+ 
+ 		/* Start a ROC procedure for 30ms */
+ 		error = rwnx_cfg80211_remain_on_channel_(wiphy, wdev, channel,
+ 												30, &cookie, true);
+ 		if (error) {
+-			printk("mgmt rx chan err\n");
++			pr_err("mgmt rx chan err\n");
+ 			return error;
+ 		}
+ 		/* Need to keep in mind that RoC has been launched internally in order to
+@@ -4433,7 +4433,7 @@ int rwnx_cfg80211_update_ft_ies(struct wiphy *wiphy,
+ 							struct net_device *dev,
+ 							struct cfg80211_update_ft_ies_params *ftie)
+ {
+-	printk("%s\n", __func__);
++	pr_debug("%s\n", __func__);
+ 	return 0;
+ }
+ 
+@@ -4610,13 +4610,13 @@ rwnx_cfg80211_tdls_mgmt(struct wiphy *wiphy,
+ 	if ((action_code == WLAN_TDLS_SETUP_REQUEST) &&
+ 		(rwnx_vif->sta.tdls_sta) &&
+ 		(rwnx_vif->tdls_status == TDLS_LINK_ACTIVE)) {
+-		printk("%s: only one TDLS link is supported!\n", __func__);
++		pr_err("%s: only one TDLS link is supported!\n", __func__);
+ 		return -ENOTSUPP;
+ 	}
+ 
+ 	if ((action_code == WLAN_TDLS_DISCOVERY_REQUEST) &&
+ 		(rwnx_hw->mod_params->ps_on)) {
+-		printk("%s: discovery request is not supported when "
++		pr_err("%s: discovery request is not supported when "
+ 				"power-save is enabled!\n", __func__);
+ 		return -ENOTSUPP;
+ 	}
+@@ -4627,7 +4627,7 @@ rwnx_cfg80211_tdls_mgmt(struct wiphy *wiphy,
+ 		if ((status_code == 0) &&
+ 			(rwnx_vif->sta.tdls_sta) &&
+ 			(rwnx_vif->tdls_status == TDLS_LINK_ACTIVE)) {
+-			printk("%s: only one TDLS link is supported!\n", __func__);
++			pr_err("%s: only one TDLS link is supported!\n", __func__);
+ 			status_code = WLAN_STATUS_REQUEST_DECLINED;
+ 		}
+ 		/* fall-through */
+@@ -4641,7 +4641,7 @@ rwnx_cfg80211_tdls_mgmt(struct wiphy *wiphy,
+ 		break;
+ 
+ 	default:
+-		printk("%s: Unknown TDLS mgmt/action frame %pM\n",
++		pr_err("%s: Unknown TDLS mgmt/action frame %pM\n",
+ 				__func__, peer);
+ 		ret = -EOPNOTSUPP;
+ 		break;
+@@ -4681,7 +4681,7 @@ rwnx_cfg80211_tdls_oper(struct wiphy *wiphy,
+ 		return 0;
+ 
+ 	if (!rwnx_vif->sta.tdls_sta) {
+-		printk("%s: TDLS station %pM does not exist\n", __func__, peer);
++		pr_err("%s: TDLS station %pM does not exist\n", __func__, peer);
+ 		return -ENOLINK;
+ 	}
+ 
+@@ -4741,12 +4741,12 @@ rwnx_cfg80211_tdls_channel_switch (struct wiphy *wiphy,
+ 	int error;
+ 
+ 	if ((!rwnx_sta) || (memcmp(addr, rwnx_sta->mac_addr, ETH_ALEN))) {
+-		printk("%s: TDLS station %pM doesn't exist\n", __func__, addr);
++		pr_err("%s: TDLS station %pM doesn't exist\n", __func__, addr);
+ 		return -ENOLINK;
+ 	}
+ 
+ 	if (!rwnx_sta->tdls.chsw_allowed) {
+-		printk("%s: TDLS station %pM does not support TDLS channel switch\n", __func__, addr);
++		pr_err("%s: TDLS station %pM does not support TDLS channel switch\n", __func__, addr);
+ 		return -ENOTSUPP;
+ 	}
+ 
+@@ -4760,7 +4760,7 @@ rwnx_cfg80211_tdls_channel_switch (struct wiphy *wiphy,
+ 		rwnx_sta->tdls.chsw_en = true;
+ 		return 0;
+ 	} else {
+-		printk("%s: TDLS channel switch already enabled and only one is supported\n", __func__);
++		pr_err("%s: TDLS channel switch already enabled and only one is supported\n", __func__);
+ 		return -EALREADY;
+ 	}
+ }
+@@ -5643,7 +5643,7 @@ static void rwnx_reg_notifier(struct wiphy *wiphy,
+ 	ktime_t now;
+ 	enum nl80211_reg_initiator initiator = request->initiator;
+ 
+-	printk("%s Enter\r\n", __func__);
++	pr_debug("%s Enter\r\n", __func__);
+ 
+ 	delta_min = 100;
+ 	now = ktime_get();
+@@ -6491,7 +6491,7 @@ err_debugfs:
+ 	wiphy_unregister(rwnx_hw->wiphy);
+ err_register_wiphy:
+ err_lmac_reqs:
+-	printk("err_lmac_reqs\n");
++	pr_err("err_lmac_reqs\n");
+ 	rwnx_platform_off(rwnx_hw, NULL);
+ //err_platon:
+ //err_config:
+diff --git a/src/SDIO/driver_fw/driver/aic8800/aic8800_fdrv/rwnx_mod_params.c b/src/SDIO/driver_fw/driver/aic8800/aic8800_fdrv/rwnx_mod_params.c
+index 4bc79ed..1b2109d 100644
+--- a/src/SDIO/driver_fw/driver/aic8800/aic8800_fdrv/rwnx_mod_params.c
++++ b/src/SDIO/driver_fw/driver/aic8800/aic8800_fdrv/rwnx_mod_params.c
+@@ -168,7 +168,7 @@ MODULE_PARM_DESC(use_80, "Enable 80MHz (Default: 1)");
+ 
+ module_param_named(custregd, rwnx_mod_params.custregd, bool, S_IRUGO);
+ MODULE_PARM_DESC(custregd,
+-				 "Use permissive custom regulatory rules (for testing ONLY) (Default: 0)");
++				 "Use permissive custom regulatory rules (for testing ONLY) (Default: 1)");
+ 
+ module_param_named(custchan, rwnx_mod_params.custchan, bool, S_IRUGO);
+ MODULE_PARM_DESC(custchan,
+@@ -332,7 +332,7 @@ struct ieee80211_regdomain *getRegdomainFromRwnxDBIndex(struct wiphy *wiphy,
+ 	country_code[0] = reg_regdb[idx]->alpha2[0];
+ 	country_code[1] = reg_regdb[idx]->alpha2[1];
+ 
+-	printk("%s set ccode:%s \r\n", __func__, country_code);
++	pr_debug("%s set ccode:%s \r\n", __func__, country_code);
+ 
+ 	rwnx_get_countrycode_channels(wiphy, reg_regdb[idx]);
+ 
+@@ -1803,7 +1803,7 @@ void rwnx_custregd(struct rwnx_hw *rwnx_hw, struct wiphy *wiphy)
+ #endif
+ 
+ 	else{
+-		wiphy_err(wiphy,"\n"
++		wiphy_info(wiphy,"\n"
+ 				  "*******************************************************\n"
+ 				  "** CAUTION: USING PERMISSIVE CUSTOM REGULATORY RULES **\n"
+ 				  "*******************************************************\n");
+diff --git a/src/SDIO/driver_fw/driver/aic8800/aic8800_fdrv/rwnx_msg_rx.c b/src/SDIO/driver_fw/driver/aic8800/aic8800_fdrv/rwnx_msg_rx.c
+index 2a03bf4..0e3250d 100644
+--- a/src/SDIO/driver_fw/driver/aic8800/aic8800_fdrv/rwnx_msg_rx.c
++++ b/src/SDIO/driver_fw/driver/aic8800/aic8800_fdrv/rwnx_msg_rx.c
+@@ -128,7 +128,7 @@ static inline int rwnx_rx_chan_switch_ind(struct rwnx_hw *rwnx_hw,
+ 			/* Keep in mind that we have switched on the channel */
+ 			roc_elem->on_chan = true;
+ 		} else {
+-			printk("roc_elem == null\n");
++			pr_err("roc_elem == null\n");
+ 		}
+ 		// Enable traffic on OFF channel queue
+ 		rwnx_txq_offchan_start(rwnx_hw);
+@@ -382,7 +382,7 @@ static inline int rwnx_radar_detect_ind(struct rwnx_hw *rwnx_hw,
+     //printk("%s\n", __func__);
+ 
+     if(pulses->cnt == 0) {
+-               printk("cnt error\n");
++               pr_err("cnt error\n");
+                return -1;
+     }
+ 
+@@ -431,22 +431,22 @@ static inline int rwnx_fw_panic_ind(struct rwnx_hw *rwnx_hw,
+     memcpy(&fault, &ind->info[36], sizeof(struct fault_ctxt));
+     memcpy(msp, &ind->info[36+sizeof(struct fault_ctxt)], 64*4);
+ 
+-    printk("fw_panic: len=%d\n", ind->len);
+-    printk("firmware: %s\n", version);
++    pr_err("fw_panic: len=%d\n", ind->len);
++    pr_err("firmware: %s\n", version);
+ 
+     for(i=0; i<13; i++)
+-        printk("REG %d = [%x]\n", i, fault.reg_i[i]);
+-    printk("SP = [%x]\n", fault.SP);
+-    printk("LR = [%x]\n", fault.LR);
+-    printk("PC = [%x]\n", fault.PC);
+-    printk("PSP = [%x]\n", fault.PSP);
+-    printk("xPSR = [%x]\n", fault.xPSR);
+-    printk("EXC_RETURN = [%x]\n", fault.EXC_RETURN);
+-    printk("CONTROL = [%x]\n", fault.CONTROL);
+-
+-    printk("STACK:\n");
++        pr_err("REG %d = [%x]\n", i, fault.reg_i[i]);
++    pr_err("SP = [%x]\n", fault.SP);
++    pr_err("LR = [%x]\n", fault.LR);
++    pr_err("PC = [%x]\n", fault.PC);
++    pr_err("PSP = [%x]\n", fault.PSP);
++    pr_err("xPSR = [%x]\n", fault.xPSR);
++    pr_err("EXC_RETURN = [%x]\n", fault.EXC_RETURN);
++    pr_err("CONTROL = [%x]\n", fault.CONTROL);
++
++    pr_err("STACK:\n");
+     for(i=0; i<64; i+=4) {
+-        printk("%08x, %08x, %08x, %08x\n", msp[i], msp[i+1], msp[i+2], msp[i+3]);
++        pr_err("%08x, %08x, %08x, %08x\n", msp[i], msp[i+1], msp[i+2], msp[i+3]);
+     }
+ 
+     return 0;
+@@ -1118,13 +1118,13 @@ static inline int rwnx_rx_sm_disconnect_ind(struct rwnx_hw *rwnx_hw,
+ #endif
+ 	if ((rwnx_vif->wdev.iftype == NL80211_IFTYPE_STATION) || (rwnx_vif->wdev.iftype == NL80211_IFTYPE_P2P_CLIENT)) {
+ 		macaddr = (u8*)rwnx_vif->ndev->dev_addr;
+-		printk("deinit:macaddr:%x,%x,%x,%x,%x,%x\r\n", macaddr[0], macaddr[1], macaddr[2], \
++		pr_debug("deinit:macaddr:%x,%x,%x,%x,%x,%x\r\n", macaddr[0], macaddr[1], macaddr[2], \
+ 							   macaddr[3], macaddr[4], macaddr[5]);
+ 
+ 		//spin_lock_bh(&rx_priv->stas_reord_lock);
+ 		list_for_each_entry_safe(reord_info, tmp, &rx_priv->stas_reord_list, list) {
+ 			macaddr = (u8*)rwnx_vif->ndev->dev_addr;
+-			printk("reord_mac:%x,%x,%x,%x,%x,%x\r\n", reord_info->mac_addr[0], reord_info->mac_addr[1], reord_info->mac_addr[2], \
++			pr_debug("reord_mac:%x,%x,%x,%x,%x,%x\r\n", reord_info->mac_addr[0], reord_info->mac_addr[1], reord_info->mac_addr[2], \
+ 								   reord_info->mac_addr[3], reord_info->mac_addr[4], reord_info->mac_addr[5]);
+ 			if (!memcmp(reord_info->mac_addr, macaddr, 6)) {
+ 				reord_deinit_sta(rx_priv, reord_info);
+@@ -1491,7 +1491,7 @@ static inline int rwnx_fw_assert_ind(struct rwnx_hw *rwnx_hw,
+     memcpy(buffer, ind->info, ind->len);
+     buffer[ind->len] = '\0';
+ 
+-    printk("%s: %s\n", __func__, buffer);
++    pr_err("%s: %s\n", __func__, buffer);
+ 
+     return 0;
+ }
+diff --git a/src/SDIO/driver_fw/driver/aic8800/aic8800_fdrv/rwnx_msg_tx.c b/src/SDIO/driver_fw/driver/aic8800/aic8800_fdrv/rwnx_msg_tx.c
+index 4902ced..0e3b128 100644
+--- a/src/SDIO/driver_fw/driver/aic8800/aic8800_fdrv/rwnx_msg_tx.c
++++ b/src/SDIO/driver_fw/driver/aic8800/aic8800_fdrv/rwnx_msg_tx.c
+@@ -1332,7 +1332,7 @@ int rwnx_send_rf_calib_req(struct rwnx_hw *rwnx_hw, struct mm_set_rf_calib_cfm *
+ 		get_userconfig_xtal_cap(&xtal_cap);
+ 
+ 		if (xtal_cap.enable) {
+-			printk("user xtal cap: %d, cap_fine: %d\n", xtal_cap.xtal_cap, xtal_cap.xtal_cap_fine);
++			pr_debug("user xtal cap: %d, cap_fine: %d\n", xtal_cap.xtal_cap, xtal_cap.xtal_cap_fine);
+ 			rf_calib_req->xtal_cap = xtal_cap.xtal_cap;
+ 			rf_calib_req->xtal_cap_fine = xtal_cap.xtal_cap_fine;
+ 		} else {
+@@ -1512,7 +1512,7 @@ int rwnx_send_vendor_hwconfig_req(struct rwnx_hw *rwnx_hw, uint32_t hwconfig_id,
+ 		req0->txop_bk = param[1];
+ 		req0->txop_vi = param[2];
+ 		req0->txop_vo = param[3];
+-		printk("set_acs_txop_req: be: %x,bk: %x,vi: %x,vo: %x\n",
++		pr_debug("set_acs_txop_req: be: %x,bk: %x,vi: %x,vo: %x\n",
+                         req0->txop_be, req0->txop_bk, req0->txop_vi, req0->txop_vo);
+ 		/* Send the MM_SET_VENDOR_HWCONFIG_CFM  message to UMAC FW */
+ 		error = rwnx_send_msg(rwnx_hw, req0, 1, MM_SET_VENDOR_HWCONFIG_CFM, NULL);
+@@ -1538,7 +1538,7 @@ int rwnx_send_vendor_hwconfig_req(struct rwnx_hw *rwnx_hw, uint32_t hwconfig_id,
+ 		req1->rc_retry_cnt[2] = param[11];
+ 		req1->ccademod_th = param[12];
+ 		req1->remove_1m2m = param[13];
+-		printk("set_channel_access_req:edca[]= %x %x %x %x\nvif_idx: %x, retry_cnt: %x, rts_en: %x, long_nav_en: %x, cfe_en: %x, rc_retry_cnt: %x:%x:%x, ccademod_th = %d remove_1m2m = %x\n",
++		pr_debug("set_channel_access_req:edca[]= %x %x %x %x\nvif_idx: %x, retry_cnt: %x, rts_en: %x, long_nav_en: %x, cfe_en: %x, rc_retry_cnt: %x:%x:%x, ccademod_th = %d remove_1m2m = %x\n",
+ 			req1->edca[0], req1->edca[1], req1->edca[2], req1->edca[3], req1->vif_idx, req1->retry_cnt, req1->rts_en, req1->long_nav_en, req1->cfe_en, req1->rc_retry_cnt[0],req1->rc_retry_cnt[1], req1->rc_retry_cnt[2], req1->ccademod_th, req1->remove_1m2m);
+ 		/* Send the MM_SET_VENDOR_HWCONFIG_CFM  message to UMAC FW */
+ 		error = rwnx_send_msg(rwnx_hw, req1, 1, MM_SET_VENDOR_HWCONFIG_CFM, NULL);
+@@ -1556,7 +1556,7 @@ int rwnx_send_vendor_hwconfig_req(struct rwnx_hw *rwnx_hw, uint32_t hwconfig_id,
+ 		req2->rx_startdelay_ofdm = param[3];
+ 		req2->rx_startdelay_long = param[4];
+ 		req2->rx_startdelay_short = param[5];
+-		printk("set_mac_timescale_req:sifsA_time: %x, sifsB_time: %x, slot_time: %x, rx_startdelay ofdm:%x long %x short %x\n",
++		pr_debug("set_mac_timescale_req:sifsA_time: %x, sifsB_time: %x, slot_time: %x, rx_startdelay ofdm:%x long %x short %x\n",
+ 			req2->sifsA_time, req2->sifsB_time, req2->slot_time, req2->rx_startdelay_ofdm, req2->rx_startdelay_long, req2->rx_startdelay_short);
+ 		/* Send the MM_SET_VENDOR_HWCONFIG_CFM  message to UMAC FW */
+ 		error = rwnx_send_msg(rwnx_hw, req2, 1, MM_SET_VENDOR_HWCONFIG_CFM, NULL);
+@@ -1573,7 +1573,7 @@ int rwnx_send_vendor_hwconfig_req(struct rwnx_hw *rwnx_hw, uint32_t hwconfig_id,
+ 		req3->cca20s_rise_th = param[2];
+ 		req3->cca20p_fall_th = param[3];
+ 		req3->cca20s_fall_th = param[4];
+-		printk("cca_threshold_req: auto_cca_en:%d\ncca20p_rise_th = %d\ncca20s_rise_th = %d\ncca20p_fall_th = %d\ncca20s_fall_th = %d\n",
++		pr_debug("cca_threshold_req: auto_cca_en:%d\ncca20p_rise_th = %d\ncca20s_rise_th = %d\ncca20p_fall_th = %d\ncca20s_fall_th = %d\n",
+ 			req3->auto_cca_en, req3->cca20p_rise_th, req3->cca20s_rise_th, req3->cca20p_fall_th, req3->cca20s_fall_th);
+ 		/* Send the MM_SET_VENDOR_HWCONFIG_CFM  message to UMAC FW */
+ 		error = rwnx_send_msg(rwnx_hw, req3, 1, MM_SET_VENDOR_HWCONFIG_CFM, NULL);
+@@ -1585,7 +1585,7 @@ int rwnx_send_vendor_hwconfig_req(struct rwnx_hw *rwnx_hw, uint32_t hwconfig_id,
+ 		    return -ENOMEM;
+ 		req4->hwconfig_id = hwconfig_id;
+ 		req4->bwmode = param[0];
+-		printk("bwmode :%d\n", req4->bwmode);
++		pr_debug("bwmode :%d\n", req4->bwmode);
+                 /* Send the MM_SET_VENDOR_HWCONFIG_CFM  message to UMAC FW */
+ 		error = rwnx_send_msg(rwnx_hw, req4, 1, MM_SET_VENDOR_HWCONFIG_CFM, NULL);
+ 		break;
+@@ -1606,7 +1606,7 @@ int rwnx_send_vendor_hwconfig_req(struct rwnx_hw *rwnx_hw, uint32_t hwconfig_id,
+                         if (param_out) {
+                                 param_out[0] = (int32_t)cfm.chip_temp_cfm.degree;
+                         }
+-                        printk("get_chip_temp degree=%d\n", cfm.chip_temp_cfm.degree);
++                        pr_debug("get_chip_temp degree=%d\n", cfm.chip_temp_cfm.degree);
+                 } else {
+                         printk("get_chip_temp err=%d\n", error);
+                         }
+@@ -1632,7 +1632,7 @@ int rwnx_send_vendor_hwconfig_req(struct rwnx_hw *rwnx_hw, uint32_t hwconfig_id,
+                 /* Send the MM_GET_MAC_ADDR_REQ  message to UMAC FW */
+                 error = rwnx_send_msg(rwnx_hw, req5, 1, MM_SET_VENDOR_HWCONFIG_CFM, NULL);
+                 if(!error)
+-                        printk("set ap_ps_level=%d \n",param[0]);
++                        pr_debug("set ap_ps_level=%d \n",param[0]);
+                 break;
+ 
+         case CUSTOMIZED_FREQ_REQ:
+@@ -1645,7 +1645,7 @@ int rwnx_send_vendor_hwconfig_req(struct rwnx_hw *rwnx_hw, uint32_t hwconfig_id,
+                     req6->raw_freq[i] = param [i];
+                     req6->map_freq[i] = param [i + 4];
+                 }
+-                printk("customized_freq_req: raw_freq[ %d %d %d %d ], map_freq[ %d %d %d %d]\n",
++                pr_debug("customized_freq_req: raw_freq[ %d %d %d %d ], map_freq[ %d %d %d %d]\n",
+                         param[0], param[1], param[2], param[3], param[4], param[5], param[6], param[7]);
+                 /* Send the MM_SET_VENDOR_HWCONFIG_CFM  message to UMAC FW */
+                 error = rwnx_send_msg(rwnx_hw, req5, 1, MM_SET_VENDOR_HWCONFIG_CFM, NULL);
+@@ -1674,12 +1674,12 @@ int rwnx_send_vendor_swconfig_req(struct rwnx_hw *rwnx_hw, uint32_t swconfig_id,
+         case BCN_CFG_REQ:
+             /* Build the BCN_CFG_REQ message */
+             req->bcn_cfg_req.tim_bcmc_ignored_enable = (bool_l)param_in[0];
+-            printk("bcn_cfg_req: tim_bcmc_ignd=%d\n", req->bcn_cfg_req.tim_bcmc_ignored_enable);
++            pr_debug("bcn_cfg_req: tim_bcmc_ignd=%d\n", req->bcn_cfg_req.tim_bcmc_ignored_enable);
+             /* Send the MM_SET_VENDOR_SWCONFIG_REQ message to UMAC FW */
+             error = rwnx_send_msg(rwnx_hw, req, 1, MM_SET_VENDOR_SWCONFIG_CFM, &cfm);
+             if (!error) {
+                 param_out[0] = (int32_t)cfm.bcn_cfg_cfm.tim_bcmc_ignored_status;
+-                printk("status=%d\n", cfm.bcn_cfg_cfm.tim_bcmc_ignored_status);
++                pr_debug("status=%d\n", cfm.bcn_cfg_cfm.tim_bcmc_ignored_status);
+             }
+             break;
+ 
+@@ -1687,24 +1687,24 @@ int rwnx_send_vendor_swconfig_req(struct rwnx_hw *rwnx_hw, uint32_t swconfig_id,
+             /* Build the TEMP_COMP_SET_REQ message */
+             req->temp_comp_set_req.enable = (u8_l)param_in[0];
+             req->temp_comp_set_req.tmr_period_ms = (u32_l)param_in[1];
+-            printk("temp_comp_set_req: en=%d, tmr=%x\n",
++            pr_debug("temp_comp_set_req: en=%d, tmr=%x\n",
+                 req->temp_comp_set_req.enable, req->temp_comp_set_req.tmr_period_ms);
+             /* Send the MM_SET_VENDOR_SWCONFIG_REQ message to UMAC FW */
+             error = rwnx_send_msg(rwnx_hw, req, 1, MM_SET_VENDOR_SWCONFIG_CFM, &cfm);
+             if (!error) {
+                 param_out[0] = (int32_t)cfm.temp_comp_set_cfm.status;
+-                printk("status=%d\n", cfm.temp_comp_set_cfm.status);
++                pr_debug("status=%d\n", cfm.temp_comp_set_cfm.status);
+             }
+             break;
+ 
+         case TEMP_COMP_GET_REQ:
+-            printk("temp_comp_get_req\n");
++            pr_debug("temp_comp_get_req\n");
+             /* Send the MM_SET_VENDOR_SWCONFIG_REQ message to UMAC FW */
+             error = rwnx_send_msg(rwnx_hw, req, 1, MM_SET_VENDOR_SWCONFIG_CFM, &cfm);
+             if (!error) {
+                 param_out[0] = (int32_t)cfm.temp_comp_get_cfm.status;
+                 param_out[1] = (int32_t)cfm.temp_comp_get_cfm.degree;
+-                printk("status=%d, degree=%d\n",
++                pr_debug("status=%d, degree=%d\n",
+                     cfm.temp_comp_get_cfm.status, cfm.temp_comp_get_cfm.degree);
+             }
+             break;
+@@ -1712,24 +1712,24 @@ int rwnx_send_vendor_swconfig_req(struct rwnx_hw *rwnx_hw, uint32_t swconfig_id,
+         case EXT_FLAGS_SET_REQ:
+             /* Build the EXT_FLAGS_SET_REQ message */
+             req->ext_flags_set_req.user_flags = (u32_l)param_in[0];
+-            printk("ext_flags_set_req: flags=%x\n",
++            pr_debug("ext_flags_set_req: flags=%x\n",
+                 req->ext_flags_set_req.user_flags);
+             /* Send the MM_SET_VENDOR_SWCONFIG_REQ message to UMAC FW */
+             error = rwnx_send_msg(rwnx_hw, req, 1, MM_SET_VENDOR_SWCONFIG_CFM, &cfm);
+             if (!error) {
+                 param_out[0] = (uint32_t)cfm.ext_flags_set_cfm.user_flags;
+-                printk("cfm flags=%x\n", cfm.ext_flags_set_cfm.user_flags);
++                pr_debug("cfm flags=%x\n", cfm.ext_flags_set_cfm.user_flags);
+             }
+             break;
+ 
+         case EXT_FLAGS_GET_REQ:
+             /* Build the EXT_FLAGS_GET_REQ message */
+-            printk("ext_flags_get_req\n");
++            pr_debug("ext_flags_get_req\n");
+             /* Send the MM_SET_VENDOR_SWCONFIG_REQ message to UMAC FW */
+             error = rwnx_send_msg(rwnx_hw, req, 1, MM_SET_VENDOR_SWCONFIG_CFM, &cfm);
+             if (!error) {
+                 param_out[0] = (uint32_t)cfm.ext_flags_get_cfm.user_flags;
+-                printk("cfm flags=%x\n", cfm.ext_flags_get_cfm.user_flags);
++                pr_debug("cfm flags=%x\n", cfm.ext_flags_get_cfm.user_flags);
+             }
+             break;
+ 
+@@ -1737,13 +1737,13 @@ int rwnx_send_vendor_swconfig_req(struct rwnx_hw *rwnx_hw, uint32_t swconfig_id,
+             /* Build the EXT_FLAGS_MASK_SET_REQ message */
+             req->ext_flags_mask_set_req.user_flags_mask = (u32_l)param_in[0];
+             req->ext_flags_mask_set_req.user_flags_val = (u32_l)param_in[1];
+-            printk("ext_flags_mask_set_req: flags mask=0x%x, val=0x%x\n",
++            pr_debug("ext_flags_mask_set_req: flags mask=0x%x, val=0x%x\n",
+                 req->ext_flags_mask_set_req.user_flags_mask, req->ext_flags_mask_set_req.user_flags_val);
+             /* Send the MM_SET_VENDOR_SWCONFIG_REQ message to UMAC FW */
+             error = rwnx_send_msg(rwnx_hw, req, 1, MM_SET_VENDOR_SWCONFIG_CFM, &cfm);
+             if (!error) {
+                 param_out[0] = (uint32_t)cfm.ext_flags_mask_set_cfm.user_flags;
+-                printk("cfm flags=%x\n", cfm.ext_flags_mask_set_cfm.user_flags);
++                pr_debug("cfm flags=%x\n", cfm.ext_flags_mask_set_cfm.user_flags);
+             }
+             break;
+ 
+@@ -3504,7 +3504,7 @@ int rwnx_send_me_set_lp_level(struct rwnx_hw *rwnx_hw, u8 lp_level, u8 disable_f
+ 
+ 	RWNX_DBG(RWNX_FN_ENTRY_STR);
+ 
+-	printk("%s %d %d \n", __func__, lp_level, disable_filter);
++	pr_debug("%s %d %d \n", __func__, lp_level, disable_filter);
+ 	/* Build the ME_SET_LP_LEVEL_REQ message */
+ 	req = rwnx_msg_zalloc(ME_SET_LP_LEVEL_REQ, TASK_ME, DRV_TASK_ID,
+ 						  sizeof(struct me_set_lp_level_req));
+@@ -3628,7 +3628,7 @@ int rwnx_send_sm_connect_req(struct rwnx_hw *rwnx_hw,
+ 	if (sme->bssid)
+ 		memcpy(rwnx_vif->sta.bssid, sme->bssid, ETH_ALEN);
+ 
+-	printk("%s drv_vif_index:%d connect to %s(%d) channel:%d auth_type:%d\r\n",
++	pr_debug("%s drv_vif_index:%d connect to %s(%d) channel:%d auth_type:%d\r\n",
+ 		__func__,
+ 		rwnx_vif->drv_vif_index,
+ 		rwnx_vif->sta.ssid,
+@@ -3765,7 +3765,7 @@ int rwnx_send_apm_start_req(struct rwnx_hw *rwnx_hw, struct rwnx_vif *vif,
+ #else
+ 	req->chan.flags = 0;
+ #endif
+-	printk("chan.flags %u \n",req->chan.flags);
++	pr_debug("chan.flags %u \n",req->chan.flags);
+ 	req->chan.tx_power = chan_to_fw_pwr(settings->chandef.chan->max_power);
+ 	req->center_freq1 = settings->chandef.center_freq1;
+ 	req->center_freq2 = settings->chandef.center_freq2;
+diff --git a/src/SDIO/driver_fw/driver/aic8800/aic8800_fdrv/rwnx_platform.c b/src/SDIO/driver_fw/driver/aic8800/aic8800_fdrv/rwnx_platform.c
+index 0bde1fa..f787f32 100644
+--- a/src/SDIO/driver_fw/driver/aic8800/aic8800_fdrv/rwnx_platform.c
++++ b/src/SDIO/driver_fw/driver/aic8800/aic8800_fdrv/rwnx_platform.c
+@@ -1073,7 +1073,7 @@ s8_l get_txpwr_max(s8_l power)
+ 	    }
+ 	}
+ 
+-	printk("%s:txpwr_max:%d \r\n",__func__,power);
++	pr_debug("%s:txpwr_max:%d \r\n",__func__,power);
+ 	return power;
+ }
+ 
+@@ -1132,7 +1132,7 @@ void set_txpwr_loss_ofst(s8_l value)
+ 			userconfig_info.txpwr_lvl_v2.pwrlvl_11ax_2g4[i] += value;
+ 	    }
+ 	}
+-	printk("%s:value:%d\r\n", __func__, value);
++	pr_debug("%s:value:%d\r\n", __func__, value);
+ }
+ 
+ 
+@@ -1827,11 +1827,11 @@ void rwnx_plat_userconfig_parsing(struct rwnx_hw *rwnx_hw, char *buffer, int siz
+                 return;
+         }
+ 
+-	printk("%s rwnx_hw->vendor_info:0x%02X \r\n", __func__, rwnx_hw->vendor_info);
++	pr_debug("%s rwnx_hw->vendor_info:0x%02X \r\n", __func__, rwnx_hw->vendor_info);
+ 	if (rwnx_hw->vendor_info == 0x00 ||
+ 		(rwnx_hw->vendor_info > (sizeof(parse_key_prefix) / sizeof(parse_key_prefix[0]) - 1))) {
+-		printk("Unsuppor vendor info config\n");
+-		printk("Using module0 config\n");
++		pr_warn("Unsuppor vendor info config\n");
++		pr_debug("Using module0 config\n");
+ 		rwnx_hw->vendor_info = 0x01;
+ 		//return;
+ 	}
+@@ -1865,7 +1865,7 @@ void rwnx_plat_userconfig_parsing(struct rwnx_hw *rwnx_hw, char *buffer, int siz
+ 			if (parse_key_val(line, keyname, conf) == 0) {
+ 				err = kstrtol(conf, 0, &val);
+ 				*(unsigned long *)((unsigned long)&nvram_info + parse_match_tab[i].offset) = val;
+-				printk("%s, %s = %ld\n",  __func__, parse_match_tab[i].keyname, val);
++				pr_debug("%s, %s = %ld\n",  __func__, parse_match_tab[i].keyname, val);
+ 				break;
+ 			}
+ 		}
+@@ -2229,9 +2229,9 @@ static int aic_load_firmware(u32 ** fw_buf, char *fw_path,const char *name, stru
+     /* open the firmware file */
+     fp=filp_open(path, O_RDONLY, 0);
+     if(IS_ERR(fp) || (!fp)){
+-		printk("%s: %s file failed to open\n", __func__, name);
++		pr_err("%s: %s file failed to open\n", __func__, name);
+ 		if(IS_ERR(fp)){
+-			printk("is_Err\n");
++			pr_err("is_Err\n");
+ 		}
+ 		if((!fp)){
+ 			printk("null\n");
+@@ -2244,7 +2244,7 @@ static int aic_load_firmware(u32 ** fw_buf, char *fw_path,const char *name, stru
+ 
+     size = i_size_read(file_inode(fp));
+     if(size<=0){
+-            printk("%s: %s file size invalid %d\n", __func__, name, size);
++            pr_err("%s: %s file size invalid %d\n", __func__, name, size);
+             *fw_buf=NULL;
+             __putname(path);
+             filp_close(fp,NULL);
+@@ -2271,7 +2271,7 @@ static int aic_load_firmware(u32 ** fw_buf, char *fw_path,const char *name, stru
+     #endif
+ 
+     if(size != rdlen){
+-            printk("%s: %s file rdlen invalid %d %d\n", __func__, name, (int)rdlen, size);
++            pr_err("%s: %s file rdlen invalid %d %d\n", __func__, name, (int)rdlen, size);
+             *fw_buf=NULL;
+             __putname(path);
+             filp_close(fp,NULL);
+@@ -2327,19 +2327,19 @@ int rwnx_plat_userconfig_upload_android(struct rwnx_hw *rwnx_hw, char *fw_path,
+     int size;
+     u32 *dst=NULL;
+ 
+-	printk("userconfig file path:%s \r\n", filename);
++	pr_debug("userconfig file path:%s \r\n", filename);
+ 
+     /* load aic firmware */
+     size = aic_load_firmware(&dst, fw_path ,filename, NULL);
+     if(size <= 0){
+-            printk("wrong size of firmware file\n");
++            pr_err("wrong size of firmware file\n");
+             vfree(dst);
+             dst = NULL;
+             return 0;
+     }
+ 
+ 	/* Copy the file on the Embedded side */
+-    printk("### Upload %s userconfig, size=%d\n", filename, size);
++    pr_debug("### Upload %s userconfig, size=%d\n", filename, size);
+ 
+ 	rwnx_plat_userconfig_parsing(rwnx_hw, (char *)dst, size);
+ 
+@@ -2348,7 +2348,7 @@ int rwnx_plat_userconfig_upload_android(struct rwnx_hw *rwnx_hw, char *fw_path,
+         dst = NULL;
+     }
+ 
+-	printk("userconfig download complete\n\n");
++	pr_debug("userconfig download complete\n\n");
+ 
+ 	return 0;
+ 
+diff --git a/src/SDIO/driver_fw/driver/aic8800/aic8800_fdrv/rwnx_rx.c b/src/SDIO/driver_fw/driver/aic8800/aic8800_fdrv/rwnx_rx.c
+index 04964ff..0edc994 100644
+--- a/src/SDIO/driver_fw/driver/aic8800/aic8800_fdrv/rwnx_rx.c
++++ b/src/SDIO/driver_fw/driver/aic8800/aic8800_fdrv/rwnx_rx.c
+@@ -487,7 +487,7 @@ static void rwnx_rx_data_skb_forward(struct rwnx_hw *rwnx_hw, struct rwnx_vif *r
+ #endif /* CONFIG_BR_SUPPORT */
+ 
+     if (rxhdr->flags_is_amsdu) {//zsj-add
+-        AICWFDBG(LOGERROR, "%s: pkt is amsdu process first \n", __func__);
++        AICWFDBG(LOGINFO, "%s: pkt is amsdu process first \n", __func__);
+         rwnx_rxdata_process_amsdu(rwnx_vif->rwnx_hw, skb, rwnx_vif->vif_index, &list);
+     } else {
+         __skb_queue_head(&list, skb);
+@@ -2024,10 +2024,10 @@ int reord_process_unit(struct aicwf_rx_priv *rx_priv, struct sk_buff *skb, u16 s
+ #if 1
+         if(pframe->rx_data[42] == 0x80){//this is rtp package
+             if(pframe->seq_num == preorder_ctrl->ind_sn){
+-                printk("%s pframe->seq_num1:%d \r\n", __func__, pframe->seq_num);
++                pr_debug("%s pframe->seq_num1:%d \r\n", __func__, pframe->seq_num);
+                 reord_single_frame_ind(rx_priv, pframe);//not need to reorder
+             }else{
+-                printk("%s free pframe->seq_num:%d \r\n", __func__, pframe->seq_num);
++                pr_debug("%s free pframe->seq_num:%d \r\n", __func__, pframe->seq_num);
+                 if (pframe->pkt){
+                     dev_kfree_skb(pframe->pkt);
+                     pframe->pkt = NULL;
+@@ -2136,7 +2136,7 @@ void remove_sec_hdr_mgmt_frame(struct hw_rxhdr *hw_rxhdr, struct sk_buff *skb)
+ 
+ 	if (!hw_rxhdr->hwvect.ga_frame) {
+ 		if (((skb->data[0] & 0x0C) == 0) && (skb->data[1] & 0x40) == 0x40) { //protect management frame
+-			printk("frame type %x\n", skb->data[0]);
++			pr_debug("frame type %x\n", skb->data[0]);
+ 			if((hw_rxhdr->hwvect.decr_status == RWNX_RX_HD_DECR_CCMP128) ||
+ 			(hw_rxhdr->hwvect.decr_status == RWNX_RX_HD_DECR_CCMP256) ||
+ 			(hw_rxhdr->hwvect.decr_status == RWNX_RX_HD_DECR_GCMP128) ||
+@@ -2146,7 +2146,7 @@ void remove_sec_hdr_mgmt_frame(struct hw_rxhdr *hw_rxhdr, struct sk_buff *skb)
+ 				memcpy(skb->data, mgmt_header, hdr_len);
+ 				hw_rxhdr->hwvect.len -= 8;
+ 			} else {
+-				printk("unsupport decr_status:%d\n", hw_rxhdr->hwvect.decr_status);
++				pr_err("unsupport decr_status:%d\n", hw_rxhdr->hwvect.decr_status);
+ 			}
+ 		}
+ 	}
+@@ -2169,7 +2169,7 @@ void defrag_timeout_cb(struct timer_list *t)
+ #endif
+ #endif
+ 
+-	printk("%s:%p\r\n", __func__, defrag_ctrl);
++	pr_debug("%s:%p\r\n", __func__, defrag_ctrl);
+ 	spin_lock_bh(&defrag_ctrl->rwnx_hw->defrag_lock);
+ 	list_del_init(&defrag_ctrl->list);
+ 	dev_kfree_skb(defrag_ctrl->skb);
+@@ -2199,14 +2199,14 @@ void rwnx_rxdata_process_amsdu(struct rwnx_hw *rwnx_hw, struct sk_buff *skb, u8
+             else if (skb->len == (sublen+14))
+                 len_alligned = sublen+14;
+             else {
+-                printk("accroding to amsdu: this will not happen\n");
++                pr_err("accroding to amsdu: this will not happen\n");
+                 break;
+             }
+             //printk("sublen = %d, %x, %x, %x, %x\r\n", sublen,skb->data[0], skb->data[1], skb->data[12], skb->data[13]);
+ #if 1
+             sub_skb = __dev_alloc_skb(sublen - 6 + 12, GFP_ATOMIC);
+             if(!sub_skb){
+-                printk("sub_skb alloc fail:%d\n", sublen);
++                pr_err("sub_skb alloc fail:%d\n", sublen);
+                 break;
+             }
+             skb_put(sub_skb, sublen - 6 + 12);
+@@ -2216,7 +2216,7 @@ void rwnx_rxdata_process_amsdu(struct rwnx_hw *rwnx_hw, struct sk_buff *skb, u8
+ 
+             rwnx_vif = rwnx_rx_get_vif(rwnx_hw, vif_idx);
+             if (!rwnx_vif) {
+-                printk("Frame received but no active vif (%d)", vif_idx);
++                pr_err("Frame received but no active vif (%d)", vif_idx);
+                 //dev_kfree_skb(sub_skb);
+                 break;
+             }
+@@ -2601,7 +2601,7 @@ check_len_update:
+ 				sta_idx = hw_rxhdr->flags_dst_idx;
+ 
+ 			if (!hw_rxhdr->flags_need_reord && ((frame_ctrl & MAC_FCTRL_MOREFRAG) || frag_num)) {
+-				printk("rxfrag:%d,%d,%d,sn=%d,%d\r\n", (frame_ctrl & MAC_FCTRL_MOREFRAG), frag_num, skb->len, seq_num,pull_len);
++				pr_debug("rxfrag:%d,%d,%d,sn=%d,%d\r\n", (frame_ctrl & MAC_FCTRL_MOREFRAG), frag_num, skb->len, seq_num,pull_len);
+ 				if (frame_ctrl & MAC_FCTRL_MOREFRAG) {
+ 					spin_lock_bh(&rwnx_hw->defrag_lock);
+ 					if (!list_empty(&rwnx_hw->defrag_list)) {
+@@ -2618,7 +2618,7 @@ check_len_update:
+ 					if (defrag_info) {
+ 						is_frag = 1;
+ 						if (defrag_info->next_fn != frag_num) {
+-							printk("discard:%d:%d\n", defrag_info->next_fn, frag_num);
++							pr_debug("discard:%d:%d\n", defrag_info->next_fn, frag_num);
+ 							dev_kfree_skb(skb);
+ 							spin_unlock_bh(&rwnx_hw->defrag_lock);
+ 							return 0;
+@@ -2636,14 +2636,14 @@ check_len_update:
+ 					} else {
+ 						defrag_info = kzalloc(sizeof(struct defrag_ctrl_info), GFP_KERNEL);
+ 						if (defrag_info == NULL) {
+-							printk("no defrag_ctrl_info\r\n");
++							pr_err("no defrag_ctrl_info\r\n");
+ 							dev_kfree_skb(skb);
+ 							spin_unlock_bh(&rwnx_hw->defrag_lock);
+ 							return 0;
+ 						}
+ 						defrag_info->skb = __dev_alloc_skb(2000, GFP_KERNEL);
+ 						if (defrag_info->skb == NULL) {
+-							printk("no fragment skb\r\n");
++							pr_err("no fragment skb\r\n");
+ 							dev_kfree_skb(skb);
+ 							kfree(defrag_info);
+ 							spin_unlock_bh(&rwnx_hw->defrag_lock);
+@@ -2694,7 +2694,7 @@ check_len_update:
+ 							spin_unlock_bh(&rwnx_hw->defrag_lock);
+ 						else {
+ 							if (defrag_info->next_fn != frag_num) {
+-								printk("discard:%d:%d\n", defrag_info->next_fn, frag_num);
++								pr_debug("discard:%d:%d\n", defrag_info->next_fn, frag_num);
+ 								dev_kfree_skb(skb);
+ 								spin_unlock_bh(&rwnx_hw->defrag_lock);
+ 								return 0;
+@@ -2709,7 +2709,7 @@ check_len_update:
+ 
+ 							rwnx_vif = rwnx_rx_get_vif(rwnx_hw, hw_rxhdr->flags_vif_idx);
+ 							if (!rwnx_vif) {
+-								printk("Frame received but no active vif (%d)", hw_rxhdr->flags_vif_idx);
++								pr_err("Frame received but no active vif (%d)", hw_rxhdr->flags_vif_idx);
+ 								dev_kfree_skb(skb);
+ 								spin_unlock_bh(&rwnx_hw->defrag_lock);
+ 								return 0;
+@@ -2774,7 +2774,7 @@ check_len_update:
+ 				}
+ 
+ 				if (hw_rxhdr->flags_is_4addr && !rwnx_vif->use_4addr) {
+-					printk("aicwf: 4addr flag error\n");
++					pr_err("aicwf: 4addr flag error\n");
+ #ifdef CONFIG_GKI
+ 					rwnx_cfg80211_rx_unexpected_4addr_frame(rwnx_vif->ndev,
+ 													   sta->mac_addr, GFP_ATOMIC);
+diff --git a/src/SDIO/driver_fw/driver/aic8800/aic8800_fdrv/rwnx_tx.c b/src/SDIO/driver_fw/driver/aic8800/aic8800_fdrv/rwnx_tx.c
+index d8354ad..15988bd 100644
+--- a/src/SDIO/driver_fw/driver/aic8800/aic8800_fdrv/rwnx_tx.c
++++ b/src/SDIO/driver_fw/driver/aic8800/aic8800_fdrv/rwnx_tx.c
+@@ -2387,7 +2387,7 @@ int rwnx_txdatacfm(void *pthis, void *host_id)
+ 
+ 	/* Update txq and HW queue credits */
+ 	if (sw_txhdr->desc.host.flags & TXU_CNTRL_MGMT) {
+-		printk("done=%d retry_required=%d sw_retry_required=%d acknowledged=%d\n",
++		pr_debug("done=%d retry_required=%d sw_retry_required=%d acknowledged=%d\n",
+ 					 rwnx_txst.tx_done, rwnx_txst.retry_required,
+ 					 rwnx_txst.sw_retry_required, rwnx_txst.acknowledged);
+ #ifdef CREATE_TRACE_POINTS
+diff --git a/src/SDIO/driver_fw/driver/aic8800/aic8800_fdrv/rwnx_txq.c b/src/SDIO/driver_fw/driver/aic8800/aic8800_fdrv/rwnx_txq.c
+index 9bdc072..7d4a00c 100644
+--- a/src/SDIO/driver_fw/driver/aic8800/aic8800_fdrv/rwnx_txq.c
++++ b/src/SDIO/driver_fw/driver/aic8800/aic8800_fdrv/rwnx_txq.c
+@@ -1257,7 +1257,7 @@ void rwnx_hwq_process(struct rwnx_hw *rwnx_hw, struct rwnx_hwq *hwq)
+ 		/* sanity check for debug */
+ 		BUG_ON(!(txq->status & RWNX_TXQ_IN_HWQ_LIST));
+ 		if(txq->idx == TXQ_INACTIVE){
+-			printk("%s txq->idx == TXQ_INACTIVE \r\n", __func__);
++			pr_err("%s txq->idx == TXQ_INACTIVE \r\n", __func__);
+             rwnx_txq_del_from_hw_list(txq);
+             rwnx_txq_flush(rwnx_hw, txq);  
+ 			continue;

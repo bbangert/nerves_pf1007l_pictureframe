@@ -1,0 +1,359 @@
+From a7b799afb71f40319cb8e93eb67584641da2ba9a Mon Sep 17 00:00:00 2001
+From: Christophe De Troyer <christophe.detroyer@gmail.com>
+Date: Fri, 13 Nov 2026 12:21:20 +0100
+Subject: [PATCH 2/2] iio: adc: add Allwinner sun4i LRADC driver
+
+The LRADC of the Allwinner A10 and later SoCs is normally wired to a
+resistor ladder of tablet keys and handled by sun4i-lradc-keys. Some
+boards wire a different analog source to the input: the PF1007L photo
+frame has a photoresistor on it for backlight control.
+
+Add an IIO driver that runs the LRADC free in normal mode with hold and
+interrupts off, so LRADC_DATA0 always holds the latest conversion, and
+exposes channel 0 as a voltage channel with raw, scale (2/3 of the vref
+supply over the 6-bit range) and a sampling frequency selectable among
+the four hardware rates.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../iio/adc/allwinner,sun4i-a10-lradc.yaml    |  56 +++++
+ drivers/iio/adc/Kconfig                       |  14 ++
+ drivers/iio/adc/Makefile                      |   1 +
+ drivers/iio/adc/sun4i-lradc.c                 | 225 ++++++++++++++++++
+ 4 files changed, 296 insertions(+)
+ create mode 100644 Documentation/devicetree/bindings/iio/adc/allwinner,sun4i-a10-lradc.yaml
+ create mode 100644 drivers/iio/adc/sun4i-lradc.c
+
+diff --git a/Documentation/devicetree/bindings/iio/adc/allwinner,sun4i-a10-lradc.yaml b/Documentation/devicetree/bindings/iio/adc/allwinner,sun4i-a10-lradc.yaml
+new file mode 100644
+index 0000000..26a87e6
+--- /dev/null
++++ b/Documentation/devicetree/bindings/iio/adc/allwinner,sun4i-a10-lradc.yaml
+@@ -0,0 +1,56 @@
++# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
++%YAML 1.2
++---
++$id: http://devicetree.org/schemas/iio/adc/allwinner,sun4i-a10-lradc.yaml#
++$schema: http://devicetree.org/meta-schemas/core.yaml#
++
++title: Allwinner A10 LRADC used as a general purpose ADC
++
++maintainers:
++  - Christophe De Troyer <christophe.detroyer@gmail.com>
++
++description:
++  The low resolution ADC of the Allwinner A10 and later SoCs is normally
++  wired to a resistor ladder of tablet keys and described by the
++  allwinner,sun4i-a10-lradc-keys binding. A board that wires a different
++  analog source to the input, such as a light sensor, can describe the
++  block with this binding instead to expose it as a plain ADC.
++
++properties:
++  compatible:
++    const: allwinner,sun4i-a10-lradc
++
++  reg:
++    maxItems: 1
++
++  interrupts:
++    maxItems: 1
++
++  vref-supply:
++    description:
++      Supply the reference voltage is derived from. The reference
++      voltage is 2/3 of the supply voltage.
++
++  "#io-channel-cells":
++    const: 1
++
++required:
++  - compatible
++  - reg
++  - interrupts
++  - vref-supply
++
++additionalProperties: false
++
++examples:
++  - |
++    #include <dt-bindings/interrupt-controller/arm-gic.h>
++    #include <dt-bindings/interrupt-controller/irq.h>
++
++    adc@1c22800 {
++        compatible = "allwinner,sun4i-a10-lradc";
++        reg = <0x01c22800 0x100>;
++        interrupts = <GIC_SPI 31 IRQ_TYPE_LEVEL_HIGH>;
++        vref-supply = <&reg_vcc3v0>;
++        #io-channel-cells = <1>;
++    };
+diff --git a/drivers/iio/adc/Kconfig b/drivers/iio/adc/Kconfig
+index 58a14e6..6fc6b54 100644
+--- a/drivers/iio/adc/Kconfig
++++ b/drivers/iio/adc/Kconfig
+@@ -1527,6 +1527,20 @@ config SUN4I_GPADC
+ 	  To compile this driver as a module, choose M here: the module will be
+ 	  called sun4i-gpadc-iio.
+ 
++config SUN4I_LRADC
++	tristate "Allwinner A10/A13/A33 and similar LRADC driver"
++	depends on ARCH_SUNXI || COMPILE_TEST
++	depends on HAS_IOMEM
++	help
++	  Say yes here to build support for the low resolution ADC of the
++	  Allwinner A10 and later SoCs, used as a general purpose ADC. The
++	  LRADC is normally wired to tablet keys and handled by the
++	  KEYBOARD_SUN4I_LRADC driver; use this driver instead on boards
++	  that wire another analog source, such as a light sensor, to it.
++
++	  To compile this driver as a module, choose M here: the module will
++	  be called sun4i-lradc.
++
+ config SUN20I_GPADC
+ 	tristate "Allwinner D1/T113s/T507/R329 and similar GPADCs driver"
+ 	depends on ARCH_SUNXI || COMPILE_TEST
+diff --git a/drivers/iio/adc/Makefile b/drivers/iio/adc/Makefile
+index d008f78..7fe7ae3 100644
+--- a/drivers/iio/adc/Makefile
++++ b/drivers/iio/adc/Makefile
+@@ -134,6 +134,7 @@ obj-$(CONFIG_STM32_DFSDM_CORE) += stm32-dfsdm-core.o
+ obj-$(CONFIG_STMPE_ADC) += stmpe-adc.o
+ obj-$(CONFIG_SUN20I_GPADC) += sun20i-gpadc-iio.o
+ obj-$(CONFIG_SUN4I_GPADC) += sun4i-gpadc-iio.o
++obj-$(CONFIG_SUN4I_LRADC) += sun4i-lradc.o
+ obj-$(CONFIG_TI_ADC081C) += ti-adc081c.o
+ obj-$(CONFIG_TI_ADC0832) += ti-adc0832.o
+ obj-$(CONFIG_TI_ADC084S021) += ti-adc084s021.o
+diff --git a/drivers/iio/adc/sun4i-lradc.c b/drivers/iio/adc/sun4i-lradc.c
+new file mode 100644
+index 0000000..041ffea
+--- /dev/null
++++ b/drivers/iio/adc/sun4i-lradc.c
+@@ -0,0 +1,225 @@
++// SPDX-License-Identifier: GPL-2.0-or-later
++/*
++ * Allwinner sunxi low resolution ADC (LRADC) IIO driver
++ *
++ * Copyright (C) 2026 Christophe De Troyer <christophe.detroyer@gmail.com>
++ *
++ * The LRADC is a 6-bit ADC normally wired to a resistor ladder of tablet
++ * keys and handled by sun4i-lradc-keys.c. Some boards wire a different
++ * analog source to the pin, such as a photoresistor; this driver exposes
++ * channel 0 as a plain IIO voltage input for those.
++ *
++ * The ADC is run in normal mode: it samples continuously at the chosen
++ * rate and LRADC_DATA0 always holds the latest conversion, so reads are
++ * non-blocking register reads. Hold and all interrupts are left off.
++ */
++
++#include <linux/array_size.h>
++#include <linux/bitfield.h>
++#include <linux/bits.h>
++#include <linux/cleanup.h>
++#include <linux/device.h>
++#include <linux/err.h>
++#include <linux/iio/iio.h>
++#include <linux/io.h>
++#include <linux/mod_devicetable.h>
++#include <linux/module.h>
++#include <linux/mutex.h>
++#include <linux/platform_device.h>
++#include <linux/regulator/consumer.h>
++
++#define LRADC_CTRL		0x00
++#define LRADC_CTRL_SAMPLE_RATE	GENMASK(3, 2)
++#define LRADC_CTRL_ENABLE	BIT(0)
++#define LRADC_INTC		0x04
++#define LRADC_INTS		0x08
++#define LRADC_DATA0		0x0c
++#define LRADC_DATA_MASK		GENMASK(5, 0)
++
++struct sun4i_lradc {
++	void __iomem *base;
++	struct mutex lock;	/* protects LRADC_CTRL read-modify-write */
++	int vref_mv;
++};
++
++/*
++ * Sampling rates in Hz, slowest first. LRADC_CTRL_SAMPLE_RATE encodes
++ * them in reverse order: 0 is the fastest rate, 3 the slowest.
++ */
++static const int sun4i_lradc_rates[][2] = {
++	{ 32, 250000 },
++	{ 62, 500000 },
++	{ 125, 0 },
++	{ 250, 0 },
++};
++
++/* Converts a rate index to its LRADC_CTRL_SAMPLE_RATE value and back */
++static unsigned int sun4i_lradc_rate_field(unsigned int idx)
++{
++	return ARRAY_SIZE(sun4i_lradc_rates) - 1 - idx;
++}
++
++static int sun4i_lradc_read_raw(struct iio_dev *indio_dev,
++				struct iio_chan_spec const *chan,
++				int *val, int *val2, long mask)
++{
++	struct sun4i_lradc *lradc = iio_priv(indio_dev);
++	unsigned int field, idx;
++
++	switch (mask) {
++	case IIO_CHAN_INFO_RAW:
++		*val = readl(lradc->base + LRADC_DATA0) & LRADC_DATA_MASK;
++		return IIO_VAL_INT;
++	case IIO_CHAN_INFO_SCALE:
++		/* The reference voltage is 2/3 of the vref supply */
++		*val = lradc->vref_mv * 2;
++		*val2 = 3 * LRADC_DATA_MASK;
++		return IIO_VAL_FRACTIONAL;
++	case IIO_CHAN_INFO_SAMP_FREQ:
++		field = FIELD_GET(LRADC_CTRL_SAMPLE_RATE,
++				  readl(lradc->base + LRADC_CTRL));
++		idx = sun4i_lradc_rate_field(field);
++		*val = sun4i_lradc_rates[idx][0];
++		*val2 = sun4i_lradc_rates[idx][1];
++		return IIO_VAL_INT_PLUS_MICRO;
++	default:
++		return -EINVAL;
++	}
++}
++
++static int sun4i_lradc_write_raw(struct iio_dev *indio_dev,
++				 struct iio_chan_spec const *chan,
++				 int val, int val2, long mask)
++{
++	struct sun4i_lradc *lradc = iio_priv(indio_dev);
++	unsigned int i;
++	u32 ctrl;
++
++	if (mask != IIO_CHAN_INFO_SAMP_FREQ)
++		return -EINVAL;
++
++	for (i = 0; i < ARRAY_SIZE(sun4i_lradc_rates); i++) {
++		if (val == sun4i_lradc_rates[i][0] &&
++		    val2 == sun4i_lradc_rates[i][1])
++			break;
++	}
++	if (i == ARRAY_SIZE(sun4i_lradc_rates))
++		return -EINVAL;
++
++	guard(mutex)(&lradc->lock);
++
++	ctrl = readl(lradc->base + LRADC_CTRL);
++	ctrl &= ~LRADC_CTRL_SAMPLE_RATE;
++	ctrl |= FIELD_PREP(LRADC_CTRL_SAMPLE_RATE, sun4i_lradc_rate_field(i));
++	writel(ctrl, lradc->base + LRADC_CTRL);
++
++	return 0;
++}
++
++static int sun4i_lradc_read_avail(struct iio_dev *indio_dev,
++				  struct iio_chan_spec const *chan,
++				  const int **vals, int *type, int *length,
++				  long mask)
++{
++	if (mask != IIO_CHAN_INFO_SAMP_FREQ)
++		return -EINVAL;
++
++	*vals = (const int *)sun4i_lradc_rates;
++	*type = IIO_VAL_INT_PLUS_MICRO;
++	*length = 2 * ARRAY_SIZE(sun4i_lradc_rates);
++
++	return IIO_AVAIL_LIST;
++}
++
++static const struct iio_info sun4i_lradc_iio_info = {
++	.read_raw = sun4i_lradc_read_raw,
++	.write_raw = sun4i_lradc_write_raw,
++	.read_avail = sun4i_lradc_read_avail,
++};
++
++static const struct iio_chan_spec sun4i_lradc_channels[] = {
++	{
++		.type = IIO_VOLTAGE,
++		.indexed = 1,
++		.channel = 0,
++		.info_mask_separate = BIT(IIO_CHAN_INFO_RAW),
++		.info_mask_shared_by_type = BIT(IIO_CHAN_INFO_SCALE) |
++					    BIT(IIO_CHAN_INFO_SAMP_FREQ),
++		.info_mask_shared_by_type_available =
++					    BIT(IIO_CHAN_INFO_SAMP_FREQ),
++	},
++};
++
++static void sun4i_lradc_disable(void *data)
++{
++	struct sun4i_lradc *lradc = data;
++
++	writel(0, lradc->base + LRADC_CTRL);
++}
++
++static int sun4i_lradc_probe(struct platform_device *pdev)
++{
++	struct device *dev = &pdev->dev;
++	struct iio_dev *indio_dev;
++	struct sun4i_lradc *lradc;
++	int ret;
++
++	indio_dev = devm_iio_device_alloc(dev, sizeof(*lradc));
++	if (!indio_dev)
++		return -ENOMEM;
++
++	lradc = iio_priv(indio_dev);
++
++	ret = devm_mutex_init(dev, &lradc->lock);
++	if (ret)
++		return ret;
++
++	lradc->base = devm_platform_ioremap_resource(pdev, 0);
++	if (IS_ERR(lradc->base))
++		return PTR_ERR(lradc->base);
++
++	ret = devm_regulator_get_enable_read_voltage(dev, "vref");
++	if (ret < 0)
++		return dev_err_probe(dev, ret, "failed to get vref voltage\n");
++	lradc->vref_mv = ret / 1000;
++
++	/*
++	 * Normal mode, channel 0, hold off, and the slowest rate as a sane
++	 * default for a slowly varying input. Interrupts stay off.
++	 */
++	writel(0, lradc->base + LRADC_INTC);
++	writel(FIELD_PREP(LRADC_CTRL_SAMPLE_RATE, sun4i_lradc_rate_field(0)) |
++	       LRADC_CTRL_ENABLE, lradc->base + LRADC_CTRL);
++	writel(readl(lradc->base + LRADC_INTS), lradc->base + LRADC_INTS);
++
++	ret = devm_add_action_or_reset(dev, sun4i_lradc_disable, lradc);
++	if (ret)
++		return ret;
++
++	indio_dev->name = "sun4i-lradc";
++	indio_dev->info = &sun4i_lradc_iio_info;
++	indio_dev->modes = INDIO_DIRECT_MODE;
++	indio_dev->channels = sun4i_lradc_channels;
++	indio_dev->num_channels = ARRAY_SIZE(sun4i_lradc_channels);
++
++	return devm_iio_device_register(dev, indio_dev);
++}
++
++static const struct of_device_id sun4i_lradc_of_match[] = {
++	{ .compatible = "allwinner,sun4i-a10-lradc" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, sun4i_lradc_of_match);
++
++static struct platform_driver sun4i_lradc_driver = {
++	.driver = {
++		.name = "sun4i-lradc",
++		.of_match_table = sun4i_lradc_of_match,
++	},
++	.probe = sun4i_lradc_probe,
++};
++module_platform_driver(sun4i_lradc_driver);
++
++MODULE_AUTHOR("Christophe De Troyer <christophe.detroyer@gmail.com>");
++MODULE_DESCRIPTION("Allwinner sun4i LRADC IIO driver");
++MODULE_LICENSE("GPL");
+-- 
+2.56.0
+

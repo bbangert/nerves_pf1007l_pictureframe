@@ -1,0 +1,430 @@
+From e4152e4a319c5ec9224a68c0421a54c77b1d0e24 Mon Sep 17 00:00:00 2001
+From: Christophe De Troyer <christophe.detroyer@gmail.com>
+Date: Thu, 15 Oct 2026 11:59:39 +0200
+Subject: [PATCH] ARM: dts: sun8i: add the PF1007L photo frame
+
+The PF1007L is a 10.1" photo frame built around the Allwinner A33 and
+an AXP223 PMIC, close enough to the A33 reference design tablet to
+build on sun8i-reference-design-tablet.dtsi:
+
+- Display: 800x1280 JD9365-based DSI panel (yhk,sq9365-101), 4 lanes,
+  reset on PH7, powered from DC1SW and ELDO3 (stock lcd_power1).
+- Backlight: PWM0 like the reference design, but active-high (stock
+  lcd_pwm_pol = 0) and with the stock 256 linear steps
+  (lcd_bright_curve_en = 0) instead of 11.
+- CPU: on the A33 DCDC3 is VDD-CPU and DCDC2 is VDD-SYS. The reference
+  design points cpu0 at DCDC2, so DVFS scaled the system rail instead
+  and the board crashed under cpufreq. Point it at DCDC3 and add the
+  stock 1104/1200 MHz operating points at 1.32 V.
+- Rails: stock runs DCDC1 (vcc-3v0) and ALDO1 (vcc-io) at 3.3 V.
+- Storage: 16 GB 8-bit eMMC on mmc2.
+- Wi-Fi: AIC8800DC on SDIO (mmc1, PG pins). AXP GPIO0 switches the
+  module's power (stock power_switch); PL2 (chip_en) and PL6
+  (wl_reg_on) go through mmc-pwrseq-simple with a 500 ms post-power-on
+  delay. The slot uses broken-cd polling rather than non-removable,
+  because the first power-up can fail and polling retries it.
+- UARTs: r_uart is disabled because its pins (PL2/PL3) carry the Wi-Fi
+  chip_en. uart0 is only reachable through the microSD slot (PF2/PF4)
+  and stays disabled; serial0 points at it.
+- Touch: Silead GSL1680 on i2c0, x along the long side, so the axes
+  are swapped as the frame stands. Stock's vendor driver corrected the
+  firmware's coordinates with Silead's closed calibration library; the
+  min/size here do the same, from nine pen taps: the touch's zero lies
+  11 and 31 px inside the panel's edges, so the minimums are negative,
+  and the panel spans 992 by 703 raw units. Taps land within ~5 px.
+- Accelerometer: SC7A20 on i2c1 at 0x19, interrupt on PB6.
+- Light sensor: the LRADC input carries a photoresistor, not a key
+  ladder. Bind it to the sun4i-a10-lradc IIO driver and drop the
+  reference design's volume buttons.
+- Audio: the internal codec drives the speaker from its headphone
+  output through an amplifier enabled by PH9 (stock audio_pa_ctrl).
+  There is no microphone: with capture routed and the biases on, MIC1
+  and MIC2 read only noise. The hole by the top left corner is the
+  light sensor's.
+- Bluetooth: the AIC8800DC's controller answers H4 on uart1 (PG6-PG9)
+  at 1.5 Mbaud with RTS/CTS, as the stock aicbt patch table sets it up.
+- MMC aliases: the rootfs is /dev/mmcblk0p2, and without aliases the
+  slots are numbered in probe order. Enabling uart1 alone moved the
+  microSD card to mmcblk1 and the boot never found its rootfs.
+- USB: no battery, the frame runs off its USB-C port, so the port is
+  device-only: no VBUS to drive, no ID pin.
+- Quiet boot: CPU clock-frequency and the shared L2 for the topology and
+  cacheinfo code, the GPU's (fixed) VDD-SYS supply for its OPPs, supplies
+  for the pin banks, touch avdd and the speaker amplifier, and no
+  write-protect on the microSD slot.
+
+Pins and rails come from the stock sys_config.fex.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ arch/arm/boot/dts/allwinner/Makefile          |   1 +
+ .../boot/dts/allwinner/sun8i-a33-pf1007l.dts  | 333 ++++++++++++++++++
+ 2 files changed, 334 insertions(+)
+ create mode 100644 arch/arm/boot/dts/allwinner/sun8i-a33-pf1007l.dts
+
+diff --git a/arch/arm/boot/dts/allwinner/Makefile b/arch/arm/boot/dts/allwinner/Makefile
+index f71392a..65cf8dd 100644
+--- a/arch/arm/boot/dts/allwinner/Makefile
++++ b/arch/arm/boot/dts/allwinner/Makefile
+@@ -216,6 +216,7 @@ dtb-$(CONFIG_MACH_SUN8I) += \
+ 	sun8i-a33-inet-d978-rev2.dtb \
+ 	sun8i-a33-ippo-q8h-v1.2.dtb \
+ 	sun8i-a33-olinuxino.dtb \
++	sun8i-a33-pf1007l.dtb \
+ 	sun8i-a33-q8-tablet.dtb \
+ 	sun8i-a33-sinlinx-sina33.dtb \
+ 	sun8i-a33-vstar.dtb \
+diff --git a/arch/arm/boot/dts/allwinner/sun8i-a33-pf1007l.dts b/arch/arm/boot/dts/allwinner/sun8i-a33-pf1007l.dts
+new file mode 100644
+index 0000000..bc029f8
+--- /dev/null
++++ b/arch/arm/boot/dts/allwinner/sun8i-a33-pf1007l.dts
+@@ -0,0 +1,345 @@
++// SPDX-License-Identifier: (GPL-2.0+ OR MIT)
++/*
++ * PF1007L 10.1" photo frame: A33, AXP223, 800x1280 JD9365 DSI panel,
++ * Silead touch, SC7A20 accelerometer, AIC8800DC SDIO Wi-Fi + UART Bluetooth,
++ * 16 GB eMMC.
++ * Pins and rails from the stock sys_config.fex.
++ */
++
++/dts-v1/;
++#include "sun8i-a33.dtsi"
++#include "sun8i-reference-design-tablet.dtsi"
++
++/ {
++	model = "PF1007L A33 Photo Frame";
++	compatible = "pf1007l,a33-frame", "allwinner,sun8i-a33";
++
++	aliases {
++		/*
++		 * Fixed MMC numbers: the rootfs is /dev/mmcblk0p2. Without these the
++		 * slots are numbered in probe order, and enabling UART1 alone moved
++		 * the microSD card to mmcblk1 and the boot never found its rootfs.
++		 */
++		mmc0 = &mmc0;
++		mmc1 = &mmc1;
++		mmc2 = &mmc2;
++		/* r_uart's pins (PL2/PL3) carry the Wi-Fi chip_en here */
++		serial0 = &uart0;
++		serial1 = &uart1;
++	};
++
++	/* The four Cortex-A7s share a 512 KiB, 8-way L2 with 64-byte lines */
++	l2: l2-cache {
++		compatible = "cache";
++		cache-level = <2>;
++		cache-unified;
++		cache-size = <0x80000>;
++		cache-line-size = <64>;
++		cache-sets = <1024>;
++	};
++
++	/* Speaker amplifier, enabled by PH9 (stock audio_pa_ctrl) */
++	speaker_amp: audio-amplifier {
++		compatible = "simple-audio-amplifier";
++		enable-gpios = <&pio 7 9 GPIO_ACTIVE_HIGH>; /* PH9 */
++		VCC-supply = <&reg_vcc5v0>;
++		sound-name-prefix = "Speaker Amp";
++	};
++
++	wifi_pwrseq: pwrseq {
++		compatible = "mmc-pwrseq-simple";
++		reset-gpios = <&r_pio 0 2 GPIO_ACTIVE_LOW>, /* PL2 chip_en */
++			      <&r_pio 0 6 GPIO_ACTIVE_LOW>; /* PL6 wl_reg_on */
++		post-power-on-delay-ms = <500>;
++	};
++
++	/* AXP GPIO0 switches the Wi-Fi module's power (stock power_switch) */
++	reg_wifi_module: regulator-wifi-module {
++		compatible = "regulator-fixed";
++		regulator-name = "vcc-wifi-module";
++		regulator-min-microvolt = <3300000>;
++		regulator-max-microvolt = <3300000>;
++		gpio = <&axp_gpio 0 GPIO_ACTIVE_HIGH>;
++		enable-active-high;
++		startup-delay-us = <20000>;
++		off-on-delay-us = <500000>;
++		vin-supply = <&reg_dldo1>;
++	};
++};
++
++/*
++ * Stock: active-high PWM (lcd_pwm_pol = 0), not inverted like the reference
++ * design, with 256 linear steps (lcd_bright_curve_en = 0) instead of 11.
++ */
++&backlight {
++	pwms = <&pwm 0 50000 0>;
++	brightness-levels = <0 255>;
++	num-interpolated-steps = <255>;
++	default-brightness-level = <204>;
++};
++
++/* Internal codec; the speaker amplifier hangs off the headphone output */
++&codec {
++	status = "okay";
++};
++
++/*
++ * On the A33 DCDC3 is VDD-CPU and DCDC2 is VDD-SYS. The reference design
++ * points the CPU at DCDC2, so DVFS scaled the system rail instead and the
++ * board crashed under cpufreq.
++ */
++&cpu0 {
++	cpu-supply = <&reg_dcdc3>;
++	clock-frequency = <1200000000>;
++	next-level-cache = <&l2>;
++};
++
++&cpu1 {
++	clock-frequency = <1200000000>;
++	next-level-cache = <&l2>;
++};
++
++&cpu2 {
++	clock-frequency = <1200000000>;
++	next-level-cache = <&l2>;
++};
++
++&cpu3 {
++	clock-frequency = <1200000000>;
++	next-level-cache = <&l2>;
++};
++
++/* Stock DVFS table tops out at 1200 MHz, with 1.32 V above 1008 MHz */
++&cpu0_opp_table {
++	opp-1104000000 {
++		opp-hz = /bits/ 64 <1104000000>;
++		opp-microvolt = <1320000>;
++		clock-latency-ns = <244144>; /* 8 32k periods */
++	};
++
++	opp-1200000000 {
++		opp-hz = /bits/ 64 <1200000000>;
++		opp-microvolt = <1320000>;
++		clock-latency-ns = <244144>; /* 8 32k periods */
++	};
++};
++
++&dai {
++	status = "okay";
++};
++
++/* Display: TCON0 -> MIPI-DSI (4 lanes) -> JD9365 panel */
++&de {
++	status = "okay";
++};
++
++&dphy {
++	status = "okay";
++};
++
++&dsi {
++	vcc-dsi-supply = <&reg_dcdc1>;
++	status = "okay";
++
++	panel@0 {
++		compatible = "yhk,sq9365-101";
++		reg = <0>;
++		reset-gpios = <&pio 7 7 GPIO_ACTIVE_LOW>; /* PH7 */
++		vccio-supply = <&reg_dc1sw>;
++		vdd-supply = <&reg_eldo3>;
++		backlight = <&backlight>;
++	};
++};
++
++&i2c1 {
++	accelerometer@19 {
++		compatible = "silan,sc7a20";
++		reg = <0x19>;
++		interrupt-parent = <&pio>;
++		interrupts = <1 6 IRQ_TYPE_EDGE_RISING>; /* PB6 */
++		vdd-supply = <&reg_dcdc1>;
++		vddio-supply = <&reg_dcdc1>;
++	};
++};
++
++/*
++ * The GPU runs off VDD-SYS (DCDC2), fixed at 1.2 V: the regulator lets the OPP
++ * core and lima's devfreq see it, the voltage never changes.
++ */
++&mali {
++	mali-supply = <&reg_dcdc2>;
++};
++
++&mali_opp_table {
++	opp-144000000 {
++		opp-microvolt = <1200000>;
++	};
++
++	opp-240000000 {
++		opp-microvolt = <1200000>;
++	};
++
++	opp-384000000 {
++		opp-microvolt = <1200000>;
++	};
++};
++
++/*
++ * The "key" ADC input carries a photoresistor, not a resistor ladder of
++ * keys: run it as a plain ADC (light sensor). vref-supply and status come
++ * from the reference design.
++ */
++&lradc {
++	compatible = "allwinner,sun4i-a10-lradc";
++	#io-channel-cells = <1>;
++
++	/delete-node/ button-200;
++	/delete-node/ button-400;
++};
++
++/* microSD, the rootfs: it has no write-protect switch */
++&mmc0 {
++	disable-wp;
++};
++
++/* Wi-Fi: AIC8800DC on SDIO */
++&mmc1 {
++	pinctrl-names = "default";
++	pinctrl-0 = <&mmc1_pg_pins>;
++	vmmc-supply = <&reg_wifi_module>;
++	vqmmc-supply = <&reg_dldo2>;
++	mmc-pwrseq = <&wifi_pwrseq>;
++	bus-width = <4>;
++	/* Not non-removable: the first power-up can fail, polling retries it */
++	broken-cd;
++	keep-power-in-suspend;
++	status = "okay";
++};
++
++/* 16 GB eMMC, 8-bit */
++&mmc2 {
++	pinctrl-names = "default";
++	pinctrl-0 = <&mmc2_8bit_pins>;
++	vmmc-supply = <&reg_dcdc1>;
++	bus-width = <8>;
++	non-removable;
++	cap-mmc-hw-reset;
++	status = "okay";
++};
++
++/*
++ * All banks run at 3.3 V and the A33 has no per-bank I/O bias to set, so they
++ * just need a reference to an always-on 3.3 V rail. PL (r_pio) is left out:
++ * the PMIC sits on its pins, so its regulators can't power that bank's pinctrl.
++ */
++&pio {
++	vcc-pb-supply = <&reg_dcdc1>;
++	vcc-pc-supply = <&reg_dcdc1>;
++	vcc-pf-supply = <&reg_dcdc1>;
++	vcc-pg-supply = <&reg_dcdc1>;
++	vcc-ph-supply = <&reg_dcdc1>;
++};
++
++/* Its pins are used for Wi-Fi (see aliases) */
++&r_uart {
++	status = "disabled";
++};
++
++/* Stock runs vcc-io (ALDO1) and vcc-3v0 (DCDC1) at 3.3 V */
++&reg_aldo1 {
++	regulator-min-microvolt = <3300000>;
++	regulator-max-microvolt = <3300000>;
++};
++
++&reg_dcdc1 {
++	regulator-min-microvolt = <3300000>;
++	regulator-max-microvolt = <3300000>;
++	regulator-name = "vcc-3v3";
++};
++
++&reg_dldo2 {
++	regulator-min-microvolt = <3300000>;
++	regulator-max-microvolt = <3300000>;
++	regulator-name = "vcc-wifi-io";
++};
++
++/* Second panel supply (stock lcd_power1) */
++&reg_eldo3 {
++	regulator-min-microvolt = <3300000>;
++	regulator-max-microvolt = <3300000>;
++	regulator-name = "vcc-lcd-2";
++};
++
++/*
++ * Playback only. There is no microphone: with capture routed and MBIAS and
++ * HBIAS on, MIC1 and MIC2 read only noise. The hole by the top left corner is
++ * the light sensor's.
++ */
++&sound {
++	simple-audio-card,aux-devs = <&codec_analog>, <&speaker_amp>;
++	simple-audio-card,widgets = "Speaker", "Internal Speaker";
++	simple-audio-card,routing =
++		"Left DAC", "DACL",
++		"Right DAC", "DACR",
++		"HP", "HPCOM",
++		"Speaker Amp INL", "HP",
++		"Speaker Amp INR", "HP",
++		"Internal Speaker", "Speaker Amp OUTL",
++		"Internal Speaker", "Speaker Amp OUTR";
++	status = "okay";
++};
++
++&tcon0 {
++	status = "okay";
++};
++
++/*
++ * x is along the long side, swapped as the frame stands. Calibrated with a
++ * pen: the panel spans 992 by 703 raw units, from -11 and -31 (the touch's
++ * zero is inside the panel's edges). The maximum is size - 1 whatever the
++ * minimum, so the sizes are the spans less those offsets.
++ */
++&touchscreen {
++	compatible = "silead,gsl1680";
++	firmware-name = "gsl1680-pf1007l.fw";
++	touchscreen-min-x = <(-11)>;
++	touchscreen-size-x = <981>;
++	touchscreen-min-y = <(-31)>;
++	touchscreen-size-y = <672>;
++	touchscreen-swapped-x-y;
++	avdd-supply = <&reg_ldo_io1>;
++	vddio-supply = <&reg_ldo_io1>;
++	status = "okay";
++};
++
++/* Only reachable through the microSD slot (PF2/PF4), so left disabled */
++&uart0 {
++	pinctrl-names = "default";
++	pinctrl-0 = <&uart0_pf_pins>;
++};
++
++/*
++ * Bluetooth: the AIC8800DC's controller speaks H4 at 1.5 Mbaud with RTS/CTS
++ * (stock aicbt patch table: btmode 1, uart_baud 1500000, uart_flowctrl 1).
++ * The Wi-Fi driver loads its firmware over SDIO; userspace attaches it with
++ * btattach.
++ */
++&uart1 {
++	pinctrl-names = "default";
++	pinctrl-0 = <&uart1_pg_pins>, <&uart1_cts_rts_pg_pins>;
++	uart-has-rtscts;
++	status = "okay";
++};
++
++/*
++ * The frame has no battery and runs off its USB-C port, so the port is only
++ * ever a device: no VBUS to drive, no ID pin to watch.
++ */
++&usb_otg {
++	dr_mode = "peripheral";
++};
++
++&usbphy {
++	/delete-property/ usb0_id_det-gpios;
++	/delete-property/ usb0_vbus-supply;
++};
+-- 
+2.56.0
+

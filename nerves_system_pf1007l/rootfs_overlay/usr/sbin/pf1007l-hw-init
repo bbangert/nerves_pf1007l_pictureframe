@@ -1,0 +1,27 @@
+#!/bin/sh
+#
+# Hardware setup before Erlang starts (--pre-run-exec in /etc/erlinit.config).
+
+# Speaker: the stock mixer (speaker path on, volume 59 of 63). The codec boots
+# fully muted otherwise.
+/usr/sbin/alsactl -f /etc/asound.state restore
+
+# Accelerometer: the SC7A20 powers up at 1 Hz, and at that rate every raw read
+# sleeps about 2.4 s waiting for a sample. 100 Hz brings a read down to ~40 ms.
+for device in /sys/bus/iio/devices/iio:device*; do
+    if [ "$(cat "$device/name" 2>/dev/null)" = "sc7a20" ]; then
+        echo 100 > "$device/sampling_frequency"
+    fi
+done
+
+# Wi-Fi: the chip has no MAC address of its own and the driver makes up a new
+# one at every start. Give it one made from the eMMC's serial number (as the
+# hostname is, see /etc/boardid.config): 02 is for locally administered ones.
+serial=$(cat /sys/block/mmcblk2/device/serial 2>/dev/null)
+serial=${serial#0x}
+if [ ${#serial} -eq 8 ]; then
+    mac=$(echo "$serial" | sed 's/../:&/g')
+    echo "options aic8800_fdrv macaddr=02:a3$mac" > /run/aic8800.conf
+fi
+
+exit 0

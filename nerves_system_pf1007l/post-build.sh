@@ -1,27 +1,23 @@
 #!/bin/sh
 set -e
 
-mkdir -p $TARGET_DIR/boot
-cp -f $BINARIES_DIR/*.dtb $TARGET_DIR/boot/ || true
-cp -f $BINARIES_DIR/zImage $TARGET_DIR/boot/zImage || true
-"$HOST_DIR/sbin/depmod" -a -b "$TARGET_DIR" 6.12.34 2>/dev/null || true
+# U-Boot loads the kernel from inside the rootfs, so each firmware slot has its
+# own (see uboot/uboot.env).
+mkdir -p "$TARGET_DIR/boot"
+cp -f "$BINARIES_DIR/sun8i-a33-pf1007l.dtb" "$BINARIES_DIR/zImage" "$TARGET_DIR/boot/"
 
-if [ -f "$NERVES_DEFCONFIG_DIR/c_src/pf1007l_dsi_init.c" ]; then
-    mkdir -p "$TARGET_DIR/usr/bin"
-    "$HOST_DIR/bin/armv7-nerves-linux-gnueabihf-gcc" -O2 -Wall \
-        -o "$TARGET_DIR/usr/bin/pf1007l-dsi-init" \
-        "$NERVES_DEFCONFIG_DIR/c_src/pf1007l_dsi_init.c"
-fi
+mkdir -p "$TARGET_DIR/usr/share/fwup"
+"$HOST_DIR/usr/bin/fwup" -c -f "$NERVES_DEFCONFIG_DIR/fwup-ops.conf" -o "$TARGET_DIR/usr/share/fwup/ops.fw"
+ln -sf ops.fw "$TARGET_DIR/usr/share/fwup/revert.fw"
 
-if [ -f "$NERVES_DEFCONFIG_DIR/c_src/pf1007l_accel.c" ]; then
-    mkdir -p "$TARGET_DIR/usr/bin"
-    "$HOST_DIR/bin/armv7-nerves-linux-gnueabihf-gcc" -O2 -Wall \
-        -o "$TARGET_DIR/usr/bin/pf1007l-accel" \
-        "$NERVES_DEFCONFIG_DIR/c_src/pf1007l_accel.c"
-fi
+# BlueZ keeps its pairings in /var/lib on the read-only rootfs: send them to
+# the data partition.
+rm -rf "$TARGET_DIR/var/lib/bluetooth"
+mkdir -p "$TARGET_DIR/var/lib"
+ln -s /data/bluetooth "$TARGET_DIR/var/lib/bluetooth"
 
-mkdir -p $TARGET_DIR/usr/share/fwup
-$HOST_DIR/usr/bin/fwup -c -f $NERVES_DEFCONFIG_DIR/fwup-ops.conf -o $TARGET_DIR/usr/share/fwup/ops.fw
-ln -sf ops.fw $TARGET_DIR/usr/share/fwup/revert.fw
+# The Wi-Fi driver's options depend on the board: pf1007l-hw-init writes them.
+mkdir -p "$TARGET_DIR/etc/modprobe.d"
+ln -sf /run/aic8800.conf "$TARGET_DIR/etc/modprobe.d/aic8800.conf"
 
-cp -rf $NERVES_DEFCONFIG_DIR/fwup_include $BINARIES_DIR
+cp -rf "$NERVES_DEFCONFIG_DIR/fwup_include" "$BINARIES_DIR"

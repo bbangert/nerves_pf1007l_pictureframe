@@ -1,0 +1,49 @@
+From a8dd505d1d2e6bf9b8dcdd342a691903fb0487f3 Mon Sep 17 00:00:00 2001
+From: Christophe De Troyer <christophe.detroyer@gmail.com>
+Date: Fri, 13 Nov 2026 14:23:52 +0100
+Subject: [PATCH 3/3] power: axp221: disable the VBUS voltage hold
+
+The AXP223 powers on with V_HOLD enabled at 4.4 V (VBUS_IPSOUT_MGMT,
+reg 0x30, bit 6 enable, bits [5:3] threshold): when VBUS sags below the
+threshold, the PMIC throttles its input current to hold the voltage up.
+That makes sense with a battery to cover the difference, but the
+PF1007L has none, so throttling can only collapse the system rail
+further. In practice a power bank that dips below 4.4 V during the
+Wi-Fi power-up transient wedges the SoC mid-boot, even with Linux
+lowering the threshold to 4.0 V through sysfs (the dip undercuts that
+too).
+
+Disable the hold (bit 6 = 0) and set the threshold field to its 4.0 V
+minimum in case anything re-enables it. Together with the previous
+patch, this leaves the VBUS input path unthrottled.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/power/axp221.c | 11 +++++++++++
+ 1 file changed, 11 insertions(+)
+
+diff --git a/drivers/power/axp221.c b/drivers/power/axp221.c
+index 3b4efc3..8147cfd 100644
+--- a/drivers/power/axp221.c
++++ b/drivers/power/axp221.c
+@@ -232,6 +232,17 @@ int axp_init(void)
+ 	if (ret)
+ 		return ret;
+ 
++	/*
++	 * Disable the VBUS voltage hold function (reg 0x30 bit 6) and zero
++	 * its threshold field (bits [5:3], 000 = 4.0 V) in case it is ever
++	 * re-enabled. V_HOLD throttles input current when VBUS sags below
++	 * the threshold, which with no battery to cover the deficit only
++	 * collapses the rail further.
++	 */
++	ret = pmic_bus_clrbits(0x30, 0x78);
++	if (ret)
++		return ret;
++
+ 	/*
+ 	 * Turn off LDOIO regulators / tri-state GPIO pins, when rebooting
+ 	 * from android these are sometimes on.
+-- 
+2.56.0
+

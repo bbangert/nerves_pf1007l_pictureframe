@@ -1,0 +1,9 @@
+config BR2_PACKAGE_AIC8800
+	bool "aic8800"
+	depends on BR2_LINUX_KERNEL
+	help
+	  AICSemi AIC8800 SDIO Wi-Fi driver (aic8800_bsp, aic8800_fdrv,
+	  aic8800_btlpm) from radxa-pkg/aic8800, plus the AIC8800DC
+	  firmware.
+
+	  https://github.com/radxa-pkg/aic8800

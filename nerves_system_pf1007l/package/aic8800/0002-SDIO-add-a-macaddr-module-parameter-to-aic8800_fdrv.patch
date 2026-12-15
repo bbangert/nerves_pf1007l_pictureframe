@@ -1,0 +1,54 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Christophe De Troyer <christophe.detroyer@gmail.com>
+Date: Thu, 15 Oct 2026 12:44:11 +0200
+Subject: [PATCH] SDIO: add a macaddr module parameter to aic8800_fdrv
+
+The AIC8800DC on this board has no MAC address programmed in efuse, so
+aic8800_fdrv makes up a random one on every load. That breaks DHCP
+reservations and anything else keyed on the MAC.
+
+Add a macaddr=xx:xx:xx:xx:xx:xx parameter to aic8800_fdrv. When it is
+set to a valid unicast address, it replaces the address the driver would
+otherwise use; an invalid value is logged and ignored. Without the
+parameter the behaviour is unchanged.
+
+Upstream: not sent; board-specific convenience
+---
+ .../driver/aic8800/aic8800_fdrv/rwnx_main.c     | 17 +++++++++++++++++
+ 1 file changed, 17 insertions(+)
+
+diff --git a/src/SDIO/driver_fw/driver/aic8800/aic8800_fdrv/rwnx_main.c b/src/SDIO/driver_fw/driver/aic8800/aic8800_fdrv/rwnx_main.c
+index f57638b..5b2a766 100644
+--- a/src/SDIO/driver_fw/driver/aic8800/aic8800_fdrv/rwnx_main.c
++++ b/src/SDIO/driver_fw/driver/aic8800/aic8800_fdrv/rwnx_main.c
+@@ -6009,6 +6009,14 @@ extern int get_adap_test(void);
+ extern void *aicwf_prealloc_txq_alloc(size_t size);
+ extern char default_ccode[];
+ 
++/*
++ * The AIC8800DC has no stored MAC, so the driver makes up a random one on every
++ * load. macaddr=xx:xx:xx:xx:xx:xx gives the board a stable address instead.
++ */
++static char rwnx_macaddr[18];
++module_param_string(macaddr, rwnx_macaddr, sizeof(rwnx_macaddr), 0444);
++MODULE_PARM_DESC(macaddr, "Wi-Fi MAC address to use (xx:xx:xx:xx:xx:xx)");
++
+ int rwnx_cfg80211_init(struct rwnx_plat *rwnx_plat, void **platform_data)
+ {
+ 	struct rwnx_hw *rwnx_hw;
+@@ -6301,6 +6309,15 @@ int rwnx_cfg80211_init(struct rwnx_plat *rwnx_plat, void **platform_data)
+ 	AICWFDBG(LOGINFO, "get macaddr: %02x:%02x:%02x:%02x:%02x:%02x\r\n",
+ 			mac_addr_efuse[0], mac_addr_efuse[1], mac_addr_efuse[2],
+ 			mac_addr_efuse[3], mac_addr_efuse[4], mac_addr_efuse[5]);
++	if (rwnx_macaddr[0]) {
++		u8 mac[ETH_ALEN];
++
++		if (mac_pton(rwnx_macaddr, mac) && is_valid_ether_addr(mac))
++			memcpy(init_conf.mac_addr, mac, ETH_ALEN);
++		else
++			AICWFDBG(LOGERROR, "%s: ignoring invalid macaddr=%s\r\n", __func__, rwnx_macaddr);
++	}
++
+ 	memcpy(wiphy->perm_addr, init_conf.mac_addr, ETH_ALEN);
+ 
+ 	/* Reset FW */

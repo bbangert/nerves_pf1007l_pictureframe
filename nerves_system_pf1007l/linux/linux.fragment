@@ -1,0 +1,102 @@
+# Applied on top of sunxi_defconfig. Options it (or a Kconfig default or select)
+# already sets the same way are left out, except where noted.
+
+# Display and console (PWM backlight and AXP regulators are in sunxi_defconfig)
+CONFIG_DRM_PANEL_JADARD_JD9365DA_H3=y
+CONFIG_DRM_FBDEV_EMULATION=y
+CONFIG_FRAMEBUFFER_CONSOLE_ROTATION=y
+
+# USB gadget: ethernet + serial console to the host
+CONFIG_USB_CDC_COMPOSITE=y
+CONFIG_U_SERIAL_CONSOLE=y
+
+# Touch (module, so its firmware is on the rootfs by the time it probes)
+CONFIG_TOUCHSCREEN_SILEAD=m
+
+# Accelerometer (I2C). The SPI variant only prints a warning per chip it can't
+# match at boot.
+CONFIG_IIO_ST_ACCEL_3AXIS=y
+# CONFIG_IIO_ST_ACCEL_SPI_3AXIS is not set
+
+# Light sensor on the LRADC (IIO driver patch); nothing binds the keys driver
+CONFIG_SUN4I_LRADC=y
+# CONFIG_KEYBOARD_SUN4I_LRADC is not set
+
+# Audio: internal codec as a simple-audio-card, speaker amplifier on PH9
+CONFIG_SND_SIMPLE_CARD=y
+CONFIG_SND_SOC_SIMPLE_AMPLIFIER=y
+
+# Wi-Fi (driver is package/aic8800); AXP GPIO0 switches the module's power
+CONFIG_PINCTRL_AXP209=y
+CONFIG_WIRELESS=y
+# A module, so it loads regulatory.db once the rootfs is mounted. Built in, it
+# looks before the rootfs is there and never loads it.
+CONFIG_CFG80211=m
+CONFIG_RFKILL=y
+
+# Bluetooth: the AIC8800DC's controller on uart1, H4 at 1.5 Mbaud, attached
+# from userspace with btattach (hci_uart has no serdev binding for it).
+# RFCOMM, BNEP and HIDP for serial, PAN and classic HID devices; UHID for BLE
+# HID (HoG); the crypto user APIs for BlueZ.
+CONFIG_BT=y
+CONFIG_BT_RFCOMM=y
+CONFIG_BT_RFCOMM_TTY=y
+CONFIG_BT_BNEP=y
+CONFIG_BT_HIDP=y
+CONFIG_BT_HCIUART=y
+CONFIG_BT_HCIUART_H4=y
+CONFIG_UHID=y
+CONFIG_CRYPTO_USER_API_HASH=y
+CONFIG_CRYPTO_USER_API_SKCIPHER=y
+CONFIG_CRYPTO_USER_API_AEAD=y
+
+# Nerves: squashfs rootfs, f2fs data partition, cgroups for erlinit
+CONFIG_SQUASHFS=y
+CONFIG_SQUASHFS_FILE_DIRECT=y
+CONFIG_SQUASHFS_LZ4=y
+CONFIG_SQUASHFS_LZO=y
+CONFIG_SQUASHFS_XZ=y
+CONFIG_SQUASHFS_ZSTD=y
+CONFIG_F2FS_FS=y
+CONFIG_MEMCG=y
+CONFIG_MEMCG_V1=y
+CONFIG_CGROUP_SCHED=y
+CONFIG_CGROUP_CPUACCT=y
+CONFIG_CGROUP_FREEZER=y
+CONFIG_CGROUP_PIDS=y
+CONFIG_CGROUP_DEVICE=y
+
+# VintageNet needs policy routing; mDNS needs multicast
+CONFIG_IP_MULTICAST=y
+CONFIG_IP_ADVANCED_ROUTER=y
+CONFIG_IP_MULTIPLE_TABLES=y
+CONFIG_TUN=y
+CONFIG_IPV6=y
+
+# CPU DVFS like stock (480-1200 MHz). Same as sunxi_defconfig, but stated on
+# purpose: it used to crash because the reference dtsi gave the CPU the wrong
+# rail (DCDC2/VDD-SYS); the board DTS points it at DCDC3.
+CONFIG_CPUFREQ_DT=y
+# Thermal: the A33 THS is driven by the GPADC driver; without it there is no
+# cpu-thermal zone. Stock throttles at 75/90 C and shuts down at 110 C, the
+# same trips as sun8i-a33.dtsi. DEVFREQ_THERMAL lets the zone also cool the GPU.
+CONFIG_SUN4I_GPADC=y
+CONFIG_DEVFREQ_THERMAL=y
+
+# RTC date/time/wakealarm in sysfs, like stock
+CONFIG_RTC_INTF_SYSFS=y
+
+# CMA holds the DMA buffers: fbcon, three 800x1280 scanout buffers for Emerge
+# (~16 MiB), and cedrus's decode buffers, ~17 frames for H.264 (~55 MiB at
+# 1080p). 64 MiB ran out playing video.
+CONFIG_CMA_SIZE_MBYTES=192
+
+# clocksource=timer: the per-core arch timers drift apart and the Erlang VM
+#   aborts on "monotonic time stepped backwards"
+# oops=panic panic=10: restart after a crash, so that new firmware that can't
+#   start falls back to the previous one
+# The last console is /dev/console. It can't be ttyGS0, which blocks without a
+# USB host.
+# Built in (not in uboot.env) so firmware updates carry it.
+CONFIG_CMDLINE="clocksource=timer oops=panic panic=10 console=ttyGS0,115200 console=ttyS0,115200"
+CONFIG_CMDLINE_EXTEND=y

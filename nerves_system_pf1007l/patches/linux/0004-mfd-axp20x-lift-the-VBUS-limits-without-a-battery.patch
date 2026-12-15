@@ -1,0 +1,32 @@
+From: Picture Rail
+Subject: [PATCH] mfd: axp20x: lift the VBUS limits without a battery
+
+The same settings as patches/uboot/0002 and 0003, for frames whose boot
+loader predates them: firmware updates carry the kernel, not U-Boot. The
+board asks for it with pf1007l,vbus-unlimited (see 0005).
+---
+diff --git a/drivers/mfd/axp20x.c b/drivers/mfd/axp20x.c
+index 8550681..9bbc554 100644
+--- a/drivers/mfd/axp20x.c
++++ b/drivers/mfd/axp20x.c
+@@ -1433,6 +1433,20 @@ int axp20x_device_probe(struct axp20x_dev *axp20x)
+ 				     AXP806_REG_ADDR_EXT_ADDR_SLAVE_MODE);
+ 	}
+ 
++	/*
++	 * A board without a battery runs off VBUS alone: don't cap its input
++	 * current (bits [1:0] = 11), and don't throttle it when VBUS sags
++	 * (bit 6 = 0, with the threshold in bits [5:3] at its lowest).
++	 */
++	if (axp20x->variant == AXP223_ID &&
++	    of_property_read_bool(axp20x->dev->of_node, "pf1007l,vbus-unlimited")) {
++		ret = regmap_update_bits(axp20x->regmap, AXP20X_VBUS_IPSOUT_MGMT,
++					 0x7b, 0x03);
++		if (ret)
++			dev_warn(axp20x->dev, "failed to lift the VBUS limits: %d\n",
++				 ret);
++	}
++
+ 	/* Only if there is an interrupt line connected towards the CPU. */
+ 	if (axp20x->irq > 0) {
+ 		ret = regmap_add_irq_chip(axp20x->regmap, axp20x->irq,

@@ -43,7 +43,7 @@ defmodule NervesSystemPf1007l.MixProject do
         {"TARGET_OS", "linux"},
         {"TARGET_ABI", "gnueabihf"},
         {"TARGET_GCC_FLAGS",
-         "-mabi=aapcs-linux -mfpu=vfpv4-d16 -marm -fstack-protector-strong -mfloat-abi=hard -mcpu=cortex-a7 -fPIE -pie -Wl,-z,now -Wl,-z,relro"}
+         "-mabi=aapcs-linux -mfpu=neon-vfpv4 -marm -fstack-protector-strong -mfloat-abi=hard -mcpu=cortex-a7 -fPIE -pie -Wl,-z,now -Wl,-z,relro"}
       ],
       checksum: package_files()
     ]
@@ -60,10 +60,13 @@ defmodule NervesSystemPf1007l.MixProject do
 
   defp package_files do
     [
-      "c_src",
+      "busybox.fragment",
       "Config.in",
+      "external.mk",
       "fwup_include",
+      "LICENSES",
       "linux",
+      "package",
       "patches",
       "rootfs_overlay",
       "uboot",

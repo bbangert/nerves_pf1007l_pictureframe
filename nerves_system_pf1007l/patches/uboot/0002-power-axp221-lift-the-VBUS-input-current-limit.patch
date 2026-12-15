@@ -1,0 +1,51 @@
+From 390708bac34002c19226de5a04a08f26303c27a5 Mon Sep 17 00:00:00 2001
+From: Christophe De Troyer <christophe.detroyer@gmail.com>
+Date: Fri, 13 Nov 2026 14:23:52 +0100
+Subject: [PATCH 2/3] power: axp221: lift the VBUS input current limit
+
+The PF1007L photo frame has no battery: the whole board runs off the
+AXP223's VBUS input, normally a USB-C supply. The PMIC powers on with a
+500 mA input current limit (VBUS_IPSOUT_MGMT, reg 0x30, bits [1:0] =
+01) until its charger detection recognizes a DCP. Supplies with
+floating data lines never pass that detection, the limit stays at
+500 mA, and the board browns out or wedges while the backlight, Wi-Fi
+and CPU ramp up during boot.
+
+Set the field to 11 (no limit) in axp_init(), so the board draws what
+it needs whatever the supply's data lines look like. Linux's
+axp20x-usb-power driver never writes this field on its own (its AXP223
+table marks the no-limit encoding as unsettable), so the setting
+survives into the running system.
+
+This applies to every AXP221/AXP223 board, which is fine here since
+this tree only builds the PF1007L.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/power/axp221.c | 10 ++++++++++
+ 1 file changed, 10 insertions(+)
+
+diff --git a/drivers/power/axp221.c b/drivers/power/axp221.c
+index f5daa24..3b4efc3 100644
+--- a/drivers/power/axp221.c
++++ b/drivers/power/axp221.c
+@@ -222,6 +222,16 @@ int axp_init(void)
+ 	if (!(axp_chip_id == 0x6 || axp_chip_id == 0x7 || axp_chip_id == 0x17))
+ 		return -ENODEV;
+ 
++	/*
++	 * Lift the VBUS input current limit (reg 0x30 bits [1:0], 11 = no
++	 * limit). This board has no battery, and the 500 mA power-on
++	 * default browns it out during boot on supplies that fail BC
++	 * charger detection.
++	 */
++	ret = pmic_bus_setbits(0x30, 0x03);
++	if (ret)
++		return ret;
++
+ 	/*
+ 	 * Turn off LDOIO regulators / tri-state GPIO pins, when rebooting
+ 	 * from android these are sometimes on.
+-- 
+2.56.0
+

@@ -1,0 +1,51 @@
+From 16ac2d441f7a228f4e9e4fb93cb2811b040ff07e Mon Sep 17 00:00:00 2001
+From: Christophe De Troyer <christophe.detroyer@gmail.com>
+Date: Fri, 13 Nov 2026 16:04:59 +0100
+Subject: [PATCH] SDIO: follow the kernel's regulatory database
+
+aic8800_fdrv hard-codes custregd to true (COMMON_PARAM(custregd, true,
+true)) while its description claims "Default: 0". With it set, the
+driver marks its wiphy REGULATORY_WIPHY_SELF_MANAGED after registering
+it and applies its own permissive table to the firmware: 2.4 GHz
+channels 1-14 and 5 GHz at 20 dBm with no NO_IR or DFS flags, and it
+prints "CAUTION: USING PERMISSIVE CUSTOM REGULATORY RULES". cfg80211
+then ignores regulatory.db, country IEs and a country set from
+userspace for this radio.
+
+Default custregd to false, the vendor's "use crda" mode: cfg80211
+applies regulatory.db (the world domain at boot, then the country
+userspace sets) and the driver's notifier passes the resulting channel
+flags and power limits to the firmware. The old behaviour is still
+there with custregd=1.
+
+Tested on the frame by reloading the module with custregd=0: no banner,
+wlan0 comes up and scans the 2.4 GHz channels as before.
+---
+ .../driver_fw/driver/aic8800/aic8800_fdrv/rwnx_mod_params.c   | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/src/SDIO/driver_fw/driver/aic8800/aic8800_fdrv/rwnx_mod_params.c b/src/SDIO/driver_fw/driver/aic8800/aic8800_fdrv/rwnx_mod_params.c
+index 1b2109d..933c158 100644
+--- a/src/SDIO/driver_fw/driver/aic8800/aic8800_fdrv/rwnx_mod_params.c
++++ b/src/SDIO/driver_fw/driver/aic8800/aic8800_fdrv/rwnx_mod_params.c
+@@ -56,7 +56,7 @@ struct rwnx_mod_params rwnx_mod_params = {
+ 	COMMON_PARAM(mutx_on, true, true)
+ 	COMMON_PARAM(use_80, false, false)
+ /* false: use crda(iw reg set CN); true: drive self-management(wifi_test wlan0 country_set CN) */
+-	COMMON_PARAM(custregd, true, true)
++	COMMON_PARAM(custregd, false, false)
+ 	COMMON_PARAM(custchan, false, false)
+ 	COMMON_PARAM(roc_dur_max, 500, 500)
+ 	COMMON_PARAM(listen_itv, 0, 0)
+@@ -168,7 +168,7 @@ MODULE_PARM_DESC(use_80, "Enable 80MHz (Default: 1)");
+ 
+ module_param_named(custregd, rwnx_mod_params.custregd, bool, S_IRUGO);
+ MODULE_PARM_DESC(custregd,
+-				 "Use permissive custom regulatory rules (for testing ONLY) (Default: 1)");
++				 "Use permissive custom regulatory rules (for testing ONLY) (Default: 0)");
+ 
+ module_param_named(custchan, rwnx_mod_params.custchan, bool, S_IRUGO);
+ MODULE_PARM_DESC(custchan,
+-- 
+2.56.0
+
