@@ -1,133 +1,110 @@
-# Nerves + Scenic on the Allwinner A33 PF1007L Digital Photo Frame
+# Nerves for the PF1007L photo frame
 
-Custom [Elixir Nerves](https://nerves-project.org/) system (`nerves_system_pf1007l`) and [Scenic](https://github.com/ScenicFramework/scenic) touchscreen UI application (`pf1007l_scenic`) for the **PF1007L** (`AEEZO` / `yhk_zr789_sq9365_101`) 10.1" 800×1280 IPS touchscreen digital photo frame powered by the **Allwinner A33 (`sun8i-a33`)** SoC, Like [this one from amazon.de](https://www.amazon.de/dp/B0GDFBNPHX).
+A [Nerves](https://nerves-project.org/) system for the PF1007L, a 10.1"
+digital photo frame with a touchscreen, sold under several names
+([one of them](https://www.amazon.de/dp/B0GDFBNPHX)). It replaces the stock
+Android with your own Elixir firmware, from a microSD card or installed on
+the frame's internal storage.
 
-Nerves boots entirely from an external **microSD card (`mmc0` / `/dev/mmcblk0`)**, leaving the factory Android installation on the internal 16 GB eMMC (`mmc2` / `/dev/mmcblk1`) untouched. Removing the microSD card boots the original stock firmware.
+Everything in the frame that we know of works with the kernel's own drivers,
+or one built with the system: screen and GPU, touch, dimmable backlight,
+light sensor, accelerometer, Wi-Fi, Bluetooth Low Energy, speaker, H.264
+decoding and USB.
 
-<video src="https://raw.githubusercontent.com/chgeuer/nerves_pf1007l_pictureframe/refs/heads/main/docs/demo.mp4"></video>
+It's made for [Picture Rail](https://github.com/bbangert/picture_rail), a
+photo frame and Home Assistant dashboard, but nothing in it is tied to that
+app.
 
----
+## What's here
 
-## Repository Structure
+| | |
+|---|---|
+| [`nerves_system_pf1007l/`](nerves_system_pf1007l) | The Nerves system: Linux 6.18, U-Boot 2026.07 and the drivers. [Its README](nerves_system_pf1007l/README.md) has the details: devices, touch panels, installing on the internal storage, updates |
+| [`pf1007l_scenic/`](pf1007l_scenic), [`justfile`](justfile), [`docs/`](docs) | The [Scenic](https://github.com/ScenicFramework/scenic) app this repository started with, and its tasks. [It doesn't run on the current system](#the-scenic-app) |
 
-| Directory | Description |
-| --- | --- |
-| [`nerves_system_pf1007l/`](./nerves_system_pf1007l) | Custom Nerves System (Buildroot + mainline **Linux 6.12.34** + **U-Boot 2025.10**) with PF1007L device tree, JD9365DA 800×1280 MIPI-DSI panel support, Silead GSL1680 touchscreen driver + built-in firmware, RTL8723DS Wi-Fi driver, Cairo/Pango/Fontconfig for Scenic, a web kiosk (Mesa `lima` + WPE WebKit + Cog on DRM, with eudev for libinput), and USB CDC Ethernet gadget. |
-| [`pf1007l_scenic/`](./pf1007l_scenic) | Nerves + Scenic firmware application rendering a 60 FPS interactive UI to `/dev/fb0` via `scenic_driver_local` with calibrated `silead_ts` capacitive touch input, VintageNet USB gadget networking (`172.31.101.185`), and SSH / OTA firmware updates (`mix upload`). |
-| [`justfile`](./justfile) | Task runner codifying firmware builds (`just firmware`), microSD card flashing (`just burn`), OTA updates (`just upload`), remote IEx/logs (`just ssh`, `just logs`, `just dmesg`), and kernel/system rebuilds (`just kernel-rebuild`, `just kernel-save-patch`). |
+## Using it
 
----
+### With Picture Rail
 
-## Quick Usage with `just`
+Clone both repositories next to each other and follow
+[Picture Rail's README](https://github.com/bbangert/picture_rail#readme).
 
-```bash
-just --list           # List all recipes
-just status           # Check USB devices, microSD reader, and 172.31.101.185 connectivity
-just firmware         # Build pf1007l_scenic.fw
-just image            # Build both .fw and raw bootable pf1007l_scenic.img
-just burn             # Auto-detect the microSD card in your reader and burn the complete image
-just upload           # Build and push an OTA A/B firmware update to 172.31.101.185
-just ssh              # Open an interactive IEx shell on the picture frame
-just logs             # Dump recent RingLogger output over SSH
-just dmesg            # Dump kernel dmesg over SSH
-just dsi-init         # Cross-compile c_src/pf1007l_dsi_init.c -> rootfs_overlay/usr/bin/pf1007l-dsi-init
-just kernel-rebuild   # Rebuild Linux 6.12.34 + DTB and repackage the Nerves system artifact
+### In your own project
+
+There are no prebuilt releases, so point at the directory and have Nerves
+build it:
+
+```elixir
+{:nerves_system_pf1007l,
+ path: "../nerves_pf1007l_pictureframe/nerves_system_pf1007l",
+ runtime: false,
+ targets: :pf1007l,
+ nerves: [compile: true]}
 ```
 
----
-
-## Hardware Architecture & Reverse-Engineered Pinout
-
-The PF1007L (`yhk_zr789_sq9365_101`) uses an Allwinner A33 (`sun8i-a33`) with **discrete fixed voltage regulators** (no AXP223 PMIC on `r_rsb`):
-
-| Subsystem | Hardware / IC | A33 Bus / Pins | Linux Driver / Notes |
-| --- | --- | --- | --- |
-| **SoC / CPU** | Allwinner A33 (4× Cortex-A7) | `PLL_CPUX` @ 408 MHz | Fixed `VDD-CPU` rail (no PMIC); only the 408 MHz OPP is kept in DT so `cpufreq-dt` never changes the CPU clock |
-| **RAM** | 1 GiB DDR3 | `PLL_DDR` @ 432 MHz | Configured in U-Boot SPL (`CONFIG_DRAM_CLK=432`, `CONFIG_DRAM_ZQ=15291`) |
-| **MIPI-DSI Panel** | Jadard JD9365DA (`sq9365_101`), 800×1280, 4-lane | `MIPI-DSI` + `D-PHY` + `TCON0`, Reset: `PH7` | `panel-jadard-jd9365da-h3` + `/usr/bin/pf1007l-dsi-init` (non-burst sync-pulse video mode, 66 MHz dotclock, `hfp=20, hbp=20, hsync=20`, `vfp=30, vbp=12, vsync=4`) |
-| **Backlight** | PWM LED Backlight | PWM0: `PH0`, Enable: `PH6` | `pwm-backlight` + `pf1007l-dsi-init` (20 kHz PWM on `PH0`, active-high enable on `PH6`) |
-| **Touchscreen** | Silead GSL1680 (`gsl_m86_hd`) | `I2C0` (`PB0` SCK, `PB1` SDA) @ `0x40`, Wake/Shutdown: `PH1`, IRQ: `PB5` | Patched `silead` driver (`drivers/input/touchscreen/silead.c`) with built-in `silead/gsl1680.fw` (10×15 sensor grid → raw `640×960` with `touchscreen-swapped-x-y`, scaled `1.25×` / `1.333×` to `800×1280`) |
-| **Wi-Fi** | Realtek RTL8723DS SDIO | `MMC1` (`PG0`–`PG5`), Power: `PL2` (`3.3V`) | Out-of-tree `rtl8723ds` or SDIO driver on `mmc1` |
-| **USB OTG** | MUSB Dual-Role Controller | USB0 (`USB-DM0` / `USB-DP0`) | Forced `dr_mode = "peripheral"` with `g_cdc` (`usb0` CDC ECM Ethernet + `ttyGS0` serial) |
-| **Storage** | External microSD (`mmc0`), Internal 16 GB eMMC (`mmc2`) | `MMC0` (`PF0`–`PF5`, CD `PB4`), `MMC2` (`PC5`–`PC16`) | Boots Nerves from `/dev/mmcblk0` (A/B SquashFS rootfs + F2FS `/root`) |
-
----
-
-## Key Hardware Fixes Included
-
-1. **CPU Frequency Stability (`sun8i-a33-pf1007l.dts`)**:
-   Because this board omits the AXP223 PMIC (`VDD-CPU` is fixed at ~1.1 V), allowing `cpufreq-dt` to switch `CLK_CPUX` above 408 MHz causes immediate instruction corruption. All OPPs above 408 MHz (`480 MHz`–`1008 MHz`) are deleted from `&cpu0_opp_table`.
-   The OPPs below 408 MHz (`120`/`240`/`312 MHz`) are deleted as well, leaving a single fixed OPP. `CLK_CPUX` rate changes can make the ARM arch timer counter briefly step backwards (observed 1–4092 ticks of the 24 MHz counter, on all cores at once), so `CLOCK_MONOTONIC` goes backwards. The Erlang VM detects this, aborts with `OS monotonic time stepped backwards!`, and `erlinit` reboots the board (the screen goes black). With the default `schedutil` governor this happened every few minutes.
-2. **Jadard JD9365DA MIPI-DSI 60 FPS Video Scanout (`panel-jadard-jd9365da-h3.c`, `sun6i_mipi_dsi.c`, `pf1007l_dsi_init.c`)**:
-   - Enters `DSI_START_LP11` before panel reset/prepare so the panel exits sleep cleanly (`0x0A = 0x9C`).
-   - Sets Page 3 register `0xE6 = 0x00` (instead of `0x02`) in the 203-command vendor table so the JD9365DA internal watchdog does not clear `DISON` (`0x0A` bit 2) in non-burst mode.
-   - Uses **non-burst video mode (`MIPI_DSI_MODE_VIDEO_SYNC_PULSE`)** (`DSI_CMD_CTL = 0x00`, `DSI_INST_FUNC[0] = 0x1F` all 4 lanes + clock in HS, `DSI_BASIC_SIZE1 = 0x002E0500`, `TCON_DRQ = 0`).
-   - Unbinds `vtcon1` (`fbcon`) and sets `console=ttyS0,115200` so the Linux text console never overwrites Scenic's `/dev/fb0` framebuffer.
-3. **Silead GSL1680 Capacitive Touchscreen (`drivers/input/touchscreen/silead.c`)**:
-   - The GSL1680 requires a **4-byte block write** of `{0x00, 0x00, 0x00, 0x00}` to `SILEAD_REG_POWER` (`0xBC`) during reset; mainline's 1-byte `i2c_smbus_write_byte_data(client, 0xBC, 0x00)` left bits 8..31 of `0xBC` uninitialized and prevented the DSP from starting (`0xB0 != 0x5A5A5A5A`).
-   - Added the stock `init_chip` sequence (`0x80 = 0x03`, double `reset -> startup`, and 30 ms settle delay) and embedded `silead/gsl1680.fw` directly into the kernel (`CONFIG_EXTRA_FIRMWARE="silead/gsl1680.fw"`).
-   - Configured the 2D affine calibration matrix `{{800 / 640, 0.0, 0.0}, {0.0, 1280 / 960, 0.0}}` in `pf1007l_scenic/config/target.exs` to map the GSL1680's `640×960` coordinate space (10×15 tiles × 64 units) 1:1 across the `800×1280` display.
-
----
-
-## Building & Deploying from Scratch
-
-### Prerequisites
-
-- Linux host (`x86_64`) with standard Buildroot dependencies (`build-essential`, `libncurses-dev`, `bc`, `unzip`, `rsync`, `cpio`, `squashfs-tools`, `fwup`, `libmnl-dev`, `libnl-genl-3-dev`)
-- Elixir `~> 1.17` / `~> 1.20` and Erlang/OTP `27`–`29`
-- `nerves_bootstrap` archive installed:
-  ```bash
-  mix local.hex --force
-  mix local.rebar --force
-  mix archive.install hex nerves_bootstrap --force
-  ```
-
-### Step 1: Build the Firmware
-
-From the `pf1007l_scenic/` directory:
+Then, with a microSD card in your computer:
 
 ```bash
-cd pf1007l_scenic
 export MIX_TARGET=pf1007l
 mix deps.get
 mix firmware
+mix burn
 ```
 
-> **Note:** On the very first build (when no prebuilt artifact exists in `nerves_system_pf1007l/.nerves/artifacts/`), `nerves_system_pf1007l` is configured with `nerves: [compile: true]` in `pf1007l_scenic/mix.exs` and will automatically run Buildroot to compile U-Boot, Linux 6.12.34, and the root filesystem, including WPE WebKit (about an hour; 64 minutes on a 24-core host). Subsequent `mix firmware` builds take only a few seconds.
+The first build compiles the whole system with Buildroot, on Linux, and needs
+[what Nerves needs to build a system](https://hexdocs.pm/nerves/customizing-systems.html).
+Later ones reuse it until something in `nerves_system_pf1007l` changes.
 
-### Step 2: Flash a MicroSD Card (First-Time Provisioning)
+Put the card in the frame and power it on. The frame tries the card before its
+internal storage, so this leaves Android alone: take the card out and it
+starts as before. To do without the card, see
+[Installing on the internal storage](nerves_system_pf1007l/README.md#installing-on-the-internal-storage),
+which erases Android.
 
-Insert a microSD card into your computer and burn the image directly:
+Over USB the frame is a network device (`usb0`) and a serial port. How you
+reach it over either, and over Wi-Fi, is up to your app's network settings.
+
+## The hardware
+
+| Part | | Connected to |
+|---|---|---|
+| Processor | Allwinner A33, four Cortex-A7, 1 GiB of RAM | |
+| Power | AXP223, which also powers the panel, touchscreen and Wi-Fi | RSB |
+| Screen | 800x1280 IPS, YHK SQ9365-101 (Jadard JD9365DA) | MIPI DSI, four lanes; reset `PH7` |
+| Backlight | PWM | PWM0 (`PH0`), enable `PH6` |
+| Touch | Silead GSL1680, with one of two touch panels | I2C0, `0x40`; interrupt `PB5`, power `PH1` |
+| Accelerometer | Silan SC7A20 | I2C1, `0x19`; interrupt `PB6` |
+| Light sensor | behind the hole by the top left corner | LRADC |
+| Wi-Fi, Bluetooth | AIC8800DC | SDIO on MMC1, UART1; enable `PL2` |
+| Speaker | amplifier on the A33's codec | enable `PH9` |
+| Storage | microSD slot, 16 GB eMMC | MMC0, MMC2 |
+| USB | device only | USB0 |
+
+Earlier versions of this page said the frame has no power management chip,
+that its processor has to stay at 408 MHz, and that its Wi-Fi is a Realtek
+RTL8723DS. None of that is so.
+
+## The Scenic app
+
+`pf1007l_scenic` is an interactive Scenic demo that draws to the framebuffer.
+It sets up the screen with its own helper, `pf1007l-dsi-init`, and has Wi-Fi
+modules for Linux 6.12. The current system has its own drivers for both, so
+the app needs porting before it runs here. It's kept for reference.
+
+To run it, use
+[chgeuer's repository](https://github.com/chgeuer/nerves_pf1007l_pictureframe),
+or the last version here of the system it was written for:
 
 ```bash
-cd pf1007l_scenic
-MIX_TARGET=pf1007l mix burn
+git checkout 8e03d68
 ```
 
-Or generate a standalone raw `.img` file that can be written with `dd` or `fwup`:
+## Credits
 
-```bash
-cd pf1007l_scenic
-MIX_TARGET=pf1007l mix firmware.image pf1007l_scenic.img
-sudo dd if=pf1007l_scenic.img of=/dev/sdX bs=4M status=progress conv=fsync
-```
-
-Insert the microSD card into the PF1007L slot and connect the USB cable. Within ~12 seconds:
-1. The screen illuminates and displays the **Nerves + Scenic on PF1007L** interactive UI.
-2. A USB CDC Ethernet gadget interface (`usb0`) enumerates on your host computer and self-assigns `172.31.101.185` (via VintageNet `usb0` DHCP/link-local).
-
-### Step 3: Over-the-Air (OTA) Firmware Updates & Remote IEx Shell
-
-Once booted from microSD with the USB cable attached, you never need to remove the microSD card again:
-
-- **Connect to the live IEx shell over SSH**:
-  ```bash
-  ssh 172.31.101.185
-  ```
-- **Push firmware updates over USB (`fwup` A/B partition upgrade)**:
-  ```bash
-  cd pf1007l_scenic
-  MIX_TARGET=pf1007l mix firmware
-  MIX_TARGET=pf1007l mix upload 172.31.101.185
-  ```
+This is a fork of
+[chgeuer/nerves_pf1007l_pictureframe](https://github.com/chgeuer/nerves_pf1007l_pictureframe),
+where it started. Most of the kernel, boot loader
+and driver work is Christophe De Troyer's, from
+[nerves_system_pf1007l](https://pushin.eu/m1dnight/nerves_system_pf1007l).
+The licences of the parts with their own are in
+[`nerves_system_pf1007l/LICENSES`](nerves_system_pf1007l/LICENSES).

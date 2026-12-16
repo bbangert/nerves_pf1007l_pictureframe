@@ -2,6 +2,9 @@
 
 Interactive [Scenic](https://github.com/ScenicFramework/scenic) UI firmware application for the Allwinner A33 PF1007L 10.1" (800×1280) touchscreen digital photo frame.
 
+> **This app doesn't run on the system in this repository any more.** It was
+> written for an earlier one; see [the main README](../README.md#the-scenic-app).
+
 ## Features
 
 - **800×1280 Portrait Framebuffer Rendering**: Uses `scenic_driver_local` (`cairo-fb` backend on `/dev/fb0`) paired with `/usr/bin/pf1007l-dsi-init` in `Pf1007lScenic.Application` for rock-solid 60 FPS MIPI-DSI video scanout.

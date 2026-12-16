@@ -5,14 +5,12 @@ Cortex-A7, 1 GiB of RAM), AXP223 power management chip, 800x1280
 touchscreen. It starts from the microSD slot, and leaves the internal storage with
 the stock Android alone unless you [install it there](#installing-on-the-internal-storage).
 
-This branch is for [Picture Rail](https://github.com/bbangert/picture_rail).
-The kernel, boot loader and driver work is from Christophe De Troyer's
+Made for [Picture Rail](https://github.com/bbangert/picture_rail). The kernel,
+boot loader and driver work is from Christophe De Troyer's
 [nerves_system_pf1007l](https://pushin.eu/m1dnight/nerves_system_pf1007l)
 (`patches/`, `package/aic8800/`, `linux/linux.fragment`; licences in
 `LICENSES/`), on top of chgeuer's system, which this repository is a fork of.
-The sample app `pf1007l_scenic` is for the system on `main`: it needs two
-helpers (`pf1007l-dsi-init`, `pf1007l-accel`) that the kernel's drivers
-replace here.
+The sample app `pf1007l_scenic` [doesn't run on it](../README.md#the-scenic-app).
 
 | | |
 |---|---|
